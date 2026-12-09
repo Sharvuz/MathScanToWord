@@ -110,8 +110,8 @@ class GeminiEngine:
     def __init__(
         self,
         api_keys: List[str],
-        model: str = "gemini-4-hydrogen",
-        slow_threshold_seconds: float = 45.0,
+        model: str = "gemini-3-flash-preview",
+        slow_threshold_seconds: float = 35.0,
         log_callback: Optional[Callable[[str, str], None]] = None
     ):
         self.api_keys = [k.strip() for k in api_keys if is_valid_api_key_format(k)]
@@ -286,7 +286,9 @@ class GeminiEngine:
             }
 
             try:
-                response = requests.post(url, headers=headers, json=payload, timeout=75)
+                is_heavy_thinking = any(tag in active_model for tag in ("hydrogen", "pro", "neon", "carbon"))
+                req_timeout = 150 if is_heavy_thinking else 60
+                response = requests.post(url, headers=headers, json=payload, timeout=req_timeout)
                 elapsed = time.time() - start_time
 
                 if response.status_code == 200:
@@ -396,7 +398,7 @@ class GeminiEngine:
 
             except requests.exceptions.Timeout:
                 model_overload_hits += 1
-                self.log(f"[Trang {page_num}] API {key_num} quá thời gian chờ trên '{active_model}' (Timeout sau 75s).", "error")
+                self.log(f"[Trang {page_num}] API {key_num} quá thời gian chờ trên '{active_model}' (Timeout sau {req_timeout}s).", "error")
                 local_key_idx = (local_key_idx + 1) % len(self.api_keys)
                 if model_overload_hits >= 2:
                     next_m = self._next_fallback_model(active_model)

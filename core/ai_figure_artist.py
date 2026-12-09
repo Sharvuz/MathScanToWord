@@ -115,7 +115,7 @@ class AIGeometryArtist:
         model: str = "gemini-4-hydrogen",
         description: str = "",
         context_text: str = "",
-        timeout_seconds: int = 60
+        timeout_seconds: int = 90
     ) -> Optional[str]:
         """
         Gửi ảnh crop và ngữ cảnh cho Gemini để sinh mã Python (Matplotlib),

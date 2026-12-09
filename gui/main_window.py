@@ -71,8 +71,8 @@ class OCRWorker(QThread):
         self.pages_to_process = pages_to_process
         self.config = config
         self.api_keys = config.get("api_keys", [])
-        self.model = config.get("model", "gemini-4-hydrogen")
-        self.figure_model = config.get("figure_model") or self.model
+        self.model = config.get("model", "gemini-3-flash-preview")
+        self.figure_model = config.get("figure_model") or "gemini-4-hydrogen"
         self.cache_manager = cache_manager
         self.is_running = True
 
@@ -83,8 +83,8 @@ class OCRWorker(QThread):
         try:
             doc_dir = self.cache_manager.get_document_cache_dir(self.file_path)
             api_keys = self.config.get("api_keys", [])
-            model = self.config.get("model", "gemini-4-hydrogen")
-            threshold = float(self.config.get("slow_threshold_seconds", 45.0))
+            model = self.config.get("model", "gemini-3-flash-preview")
+            threshold = float(self.config.get("slow_threshold_seconds", 35.0))
             opts = self.config.get("options", {})
             
             configured_workers = int(self.config.get("concurrent_workers", len(api_keys) or 3))
@@ -159,7 +159,7 @@ class OCRWorker(QThread):
                                         model=self.figure_model,
                                         description=desc,
                                         context_text=p_text,
-                                        timeout_seconds=60
+                                        timeout_seconds=90
                                     )
                                     if rd_res and os.path.exists(rd_res):
                                         f["redraw_path"] = rd_res
@@ -270,7 +270,7 @@ class OCRWorker(QThread):
                                         model=self.figure_model,
                                         description=desc,
                                         context_text=p_text,
-                                        timeout_seconds=60
+                                        timeout_seconds=90
                                     )
                                     if rd_res and os.path.exists(rd_res):
                                         redraw_path = rd_res
@@ -1167,7 +1167,7 @@ class MainWindow(QMainWindow):
 
         tools_h = QHBoxLayout()
         self.btn_test_keys = QPushButton("🩺 Kiểm tra tất cả Keys")
-        self.btn_test_keys.setStyleSheet("font-weight: bold; color: #0369a1; padding: 5px 12px;")
+        self.btn_test_keys.setStyleSheet("QPushButton { background-color: #0284c7; color: white; font-weight: bold; padding: 5px 12px; border-radius: 4px; } QPushButton:hover { background-color: #0369a1; }")
         self.btn_test_keys.clicked.connect(self._test_all_keys)
         tools_h.addWidget(self.btn_test_keys)
 
@@ -1193,47 +1193,52 @@ class MainWindow(QMainWindow):
         m_layout.setHorizontalSpacing(15)
         m_layout.setVerticalSpacing(10)
 
-        recommended_models = [
+        recommended_ocr_models = [
+            "gemini-3-flash-preview",
+            "gemini-3.5-flash-lite",
+            "gemini-4-hydrogen",
+            "gemini-flash-lite-latest",
+        ]
+        recommended_fig_models = [
             "gemini-4-hydrogen",
             "gemini-3-flash-preview",
             "gemini-3.5-flash-lite",
             "gemini-4-neon",
             "gemini-3.1-pro-preview",
-            "gemini-flash-lite-latest",
         ]
 
         m_layout.addWidget(QLabel("Model Đọc Chữ & Công Thức (OCR):"), 0, 0)
         self.cb_model = QComboBox()
         self.cb_model.setEditable(True)
-        self.cb_model.addItems(recommended_models)
-        self.cb_model.setCurrentText(self.config.get("model", "gemini-4-hydrogen"))
-        self.cb_model.setToolTip("gemini-4-hydrogen: Chuẩn xác tối đa (mặc định). Đổi sang gemini-3.5-flash-lite nếu cần quét siêu tốc sách 100-400 trang.")
+        self.cb_model.addItems(recommended_ocr_models)
+        self.cb_model.setCurrentText(self.config.get("model", "gemini-3-flash-preview"))
+        self.cb_model.setToolTip("gemini-3-flash-preview: Thông minh & ổn định (~20s/trang). Đổi sang gemini-3.5-flash-lite nếu cần quét siêu tốc (~9s/trang).")
         m_layout.addWidget(self.cb_model, 0, 1)
 
         m_layout.addWidget(QLabel("Số luồng chạy song song (Multi-Workers):"), 0, 2)
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(1, 10)
-        self.spin_workers.setValue(int(self.config.get("concurrent_workers", len(self.config.get("api_keys", [])) or 3)))
-        self.spin_workers.setToolTip("Khuyên dùng: Bằng số API Key bạn có (ví dụ 4-6 luồng với 7 Keys) để tăng tốc độ xử lý.")
+        self.spin_workers.setValue(int(self.config.get("concurrent_workers", len(self.config.get("api_keys", [])) or 4)))
+        self.spin_workers.setToolTip("Khuyên dùng: 4-6 luồng với 7 Keys để chạy đa luồng mượt mà.")
         m_layout.addWidget(self.spin_workers, 0, 3)
 
         m_layout.addWidget(QLabel("Model Vẽ Lại Hình Học (AI Artist):"), 1, 0)
         self.cb_figure_model = QComboBox()
         self.cb_figure_model.setEditable(True)
-        self.cb_figure_model.addItems(recommended_models)
-        self.cb_figure_model.setCurrentText(self.config.get("figure_model") or self.config.get("model", "gemini-4-hydrogen"))
-        self.cb_figure_model.setToolTip("Model chuyên vẽ lại hình 2D/3D/đồ thị Vector 300 DPI. Tự động dự phòng sang gemini-3-flash-preview nếu model chính bận.")
+        self.cb_figure_model.addItems(recommended_fig_models)
+        self.cb_figure_model.setCurrentText(self.config.get("figure_model") or "gemini-4-hydrogen")
+        self.cb_figure_model.setToolTip("gemini-4-hydrogen (mặc định): Suy luận sâu vẽ hình 2D/3D chuẩn (timeout 90s), tự dự phòng sang gemini-3-flash-preview nếu bận.")
         m_layout.addWidget(self.cb_figure_model, 1, 1)
 
         m_layout.addWidget(QLabel("Ngưỡng trễ đổi Key (giây):"), 1, 2)
         self.spin_threshold = QSpinBox()
-        self.spin_threshold.setRange(10, 90)
-        self.spin_threshold.setValue(int(self.config.get("slow_threshold_seconds", 45)))
+        self.spin_threshold.setRange(10, 120)
+        self.spin_threshold.setValue(int(self.config.get("slow_threshold_seconds", 35)))
         m_layout.addWidget(self.spin_threshold, 1, 3)
 
         lbl_hint = QLabel(
-            "✨ <i>Mặc định: <b>gemini-4-hydrogen</b> đảm nhiệm cả Đọc Chữ &amp; Vẽ Hình (tự động dự phòng sang 3-flash-preview / 3.5-flash-lite nếu server 503). "
-            "Khi cần làm sách rất dày 100+ trang, chỉ cần đổi ô OCR sang <b>gemini-3.5-flash-lite</b>!</i>"
+            "✨ <i>Cấu hình tối ưu: OCR dùng <b>gemini-3-flash-preview</b> (ổn định ~20s/trang, không 503), "
+            "còn Vẽ lại hình học dùng <b>gemini-4-hydrogen</b> (suy luận sâu, tự dự phòng 3-flash-preview nếu bận).</i>"
         )
         lbl_hint.setWordWrap(True)
         lbl_hint.setStyleSheet("color: #0078d4; font-size: 11px;")
@@ -1494,8 +1499,8 @@ class MainWindow(QMainWindow):
     def _save_config_from_ui(self):
         keys = [self.list_keys.item(i).text().strip() for i in range(self.list_keys.count()) if is_valid_api_key_format(self.list_keys.item(i).text())]
         self.config["api_keys"] = keys
-        self.config["model"] = self.cb_model.currentText().strip() or "gemini-4-hydrogen"
-        self.config["figure_model"] = self.cb_figure_model.currentText().strip() or self.config["model"]
+        self.config["model"] = self.cb_model.currentText().strip() or "gemini-3-flash-preview"
+        self.config["figure_model"] = self.cb_figure_model.currentText().strip() or "gemini-4-hydrogen"
         self.config["slow_threshold_seconds"] = self.spin_threshold.value()
         self.config["concurrent_workers"] = self.spin_workers.value()
         self.config["options"] = self._collect_ui_options()
@@ -1522,8 +1527,8 @@ class MainWindow(QMainWindow):
             return
 
         # Update options in config
-        self.config["model"] = self.cb_model.currentText().strip() or "gemini-4-hydrogen"
-        self.config["figure_model"] = self.cb_figure_model.currentText().strip() or self.config["model"]
+        self.config["model"] = self.cb_model.currentText().strip() or "gemini-3-flash-preview"
+        self.config["figure_model"] = self.cb_figure_model.currentText().strip() or "gemini-4-hydrogen"
         self.config["slow_threshold_seconds"] = self.spin_threshold.value()
         self.config["concurrent_workers"] = self.spin_workers.value()
         self.config["options"] = self._collect_ui_options()

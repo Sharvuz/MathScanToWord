@@ -34,7 +34,7 @@ class AIRedrawWorker(QThread):
                 model=self.model,
                 description=self.desc,
                 context_text=self.ctx,
-                timeout_seconds=60
+                timeout_seconds=90
             )
             if new_path and os.path.exists(new_path):
                 self.finished_signal.emit(True, new_path, "")
@@ -291,7 +291,7 @@ class FigureCard(QFrame):
                     model=model,
                     description=desc,
                     context_text=ctx,
-                    timeout_seconds=60
+                    timeout_seconds=90
                 )
                 if new_path and os.path.exists(new_path):
                     handle_success(new_path)

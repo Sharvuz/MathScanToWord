@@ -1,8 +1,8 @@
 {
   "api_keys": [],
-  "model": "gemini-4-hydrogen",
+  "model": "gemini-3-flash-preview",
   "figure_model": "gemini-4-hydrogen",
-  "slow_threshold_seconds": 45,
+  "slow_threshold_seconds": 35,
   "concurrent_workers": 3,
   "options": {
     "create_word": true,
