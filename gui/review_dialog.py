@@ -232,7 +232,7 @@ class FigureCard(QFrame):
             return
 
         api_keys = getattr(self.parent_dialog, "api_keys", []) or []
-        model = getattr(self.parent_dialog, "model", "gemini-2.5-flash")
+        model = getattr(self.parent_dialog, "model", "gemini-3.5-flash-lite")
 
         if not api_keys:
             if not silent:
@@ -407,7 +407,7 @@ class ReviewDialog(QDialog):
         file_path: Optional[str] = None,
         cache_manager: Optional[Any] = None,
         api_keys: Optional[List[str]] = None,
-        model: str = "gemini-2.5-flash"
+        model: str = "gemini-3.5-flash-lite"
     ):
         super().__init__(parent)
         self.api_keys = api_keys or []

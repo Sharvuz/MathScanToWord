@@ -768,7 +768,7 @@ def run_pipeline(
                         image_path=crop_path,
                         output_path=target_redraw,
                         api_keys=keys_list,
-                        model=getattr(gemini_client, 'model', 'gemini-2.5-flash'),
+                        model=getattr(gemini_client, 'model', 'gemini-3.5-flash-lite'),
                         description=desc,
                         context_text=markdown_text[:400]
                     )

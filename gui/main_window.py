@@ -46,7 +46,7 @@ class OCRWorker(QThread):
         self.pages_to_process = pages_to_process
         self.config = config
         self.api_keys = config.get("api_keys", [])
-        self.model = config.get("model", "gemini-2.5-flash")
+        self.model = config.get("model", "gemini-3.5-flash-lite")
         self.cache_manager = cache_manager
         self.is_running = True
 
@@ -1629,7 +1629,7 @@ class MainWindow(QMainWindow):
             file_path=file_path,
             cache_manager=self.cache_manager,
             api_keys=self.config.get("api_keys", []),
-            model=self.config.get("model", "gemini-2.5-flash")
+            model=self.config.get("model", "gemini-3.5-flash-lite")
         )
         if dlg.exec() == ReviewDialog.DialogCode.Accepted:
             # User accepted review/adjustments, re-generate Word with selected/updated figures
