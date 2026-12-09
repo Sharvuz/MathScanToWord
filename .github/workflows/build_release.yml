@@ -31,15 +31,24 @@ jobs:
             --windowed `
             --noconfirm `
             --clean `
-            --add-data "core;core" `
-            --add-data "gui;gui" `
+            --collect-submodules core `
+            --collect-submodules gui `
+            --collect-data docx `
+            --collect-data latex2mathml `
+            --hidden-import mathml2omml `
+            --hidden-import PIL._tkinter_finder `
+            --exclude-module tkinter `
             --add-data "config.example.json;." `
             --add-data "README.md;." `
+            --add-data "HDSD.md;." `
             app.py
 
       - name: Prepare Portable Package
         run: |
           Copy-Item "config.example.json" "dist/MathScanToWord/config.json" -Force
+          Copy-Item "HDSD.md" "dist/MathScanToWord/HDSD.md" -Force
+          Copy-Item "README.md" "dist/MathScanToWord/README.md" -Force
+          New-Item -ItemType Directory -Force -Path "dist/MathScanToWord/output" | Out-Null
           Compress-Archive -Path "dist/MathScanToWord/*" -DestinationPath "MathScanToWord_Portable_Windows.zip"
 
       - name: Upload Artifact
@@ -57,8 +66,8 @@ jobs:
           body: |
             ## 🚀 Bản chạy trực tiếp không cần cài Python (Windows Portable)
             - Tải file `MathScanToWord_Portable_Windows.zip` đính kèm bên dưới.
-            - Giải nén ra thư mục bất kỳ.
+            - Giải nén ra thư mục bất kỳ trên Windows 10/11.
             - Nhấp đúp vào file `MathScanToWord.exe` để mở ứng dụng ngay lập tức!
-            - Điền API Key Gemini vào tab Cấu hình là có thể sử dụng bình thường.
+            - Vào tab **⚙ Quản lý API Keys**, dán danh sách Gemini API Key (hoặc bấm **Nhập Keys từ file**) là sử dụng ngay.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

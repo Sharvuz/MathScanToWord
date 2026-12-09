@@ -10,11 +10,12 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QTabWidget, QLabel,
     QLineEdit, QPushButton, QFileDialog, QCheckBox, QTextEdit, QProgressBar,
     QMessageBox, QGroupBox, QSpinBox, QComboBox, QListWidget, QListWidgetItem,
-    QSplitter, QRadioButton, QButtonGroup, QFrame, QScrollArea
+    QSplitter, QRadioButton, QButtonGroup, QFrame, QScrollArea, QApplication
 )
-from PyQt6.QtGui import QIcon, QFont, QColor, QDragEnterEvent, QDropEvent, QPixmap
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtGui import QIcon, QFont, QColor, QDragEnterEvent, QDropEvent, QPixmap, QDesktopServices
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QUrl
 
+from core.app_paths import app_path, resource_path, is_valid_api_key_format
 from core.cache_manager import CacheManager
 from core.pdf_processor import PDFProcessor
 from core.gemini_engine import GeminiEngine
@@ -24,7 +25,31 @@ from core.word_builder import WordBuilder
 from gui.log_viewer import LogViewer
 from gui.review_dialog import ReviewDialog
 
-CONFIG_FILE = "config.json"
+CONFIG_FILE = app_path("config.json")
+
+
+class KeyTestWorker(QThread):
+    result_signal = pyqtSignal(list)
+
+    def __init__(self, api_keys: List[str], model: str):
+        super().__init__()
+        self.api_keys = list(api_keys)
+        self.model = model
+
+    def run(self):
+        results = [None] * len(self.api_keys)
+
+        def _check_one(idx: int, key: str):
+            ok, detail = GeminiEngine.test_api_key(key, model=self.model)
+            return idx, key, ok, detail
+
+        with ThreadPoolExecutor(max_workers=min(6, max(1, len(self.api_keys)))) as ex:
+            futs = [ex.submit(_check_one, idx, k) for idx, k in enumerate(self.api_keys)]
+            for fut in as_completed(futs):
+                idx, key, ok, detail = fut.result()
+                results[idx] = (idx + 1, key, ok, detail)
+
+        self.result_signal.emit(results)
 
 
 class OCRWorker(QThread):
@@ -74,25 +99,11 @@ class OCRWorker(QThread):
             )
 
             self.log_signal.emit(
-                f"🚀 Khởi động xử lý {total_pages} trang với {num_workers} luồng song song (Multi-Threading x{num_workers})...",
+                f"🚀 Khởi động xử lý {total_pages} trang với {num_workers} luồng song song (Streaming Render & OCR x{num_workers})...",
                 "info"
             )
 
-            # 1. Kết xuất nhanh trước ảnh các trang còn thiếu (Pre-render)
-            for p_num in self.pages_to_process:
-                if not self.is_running:
-                    self.log_signal.emit("Tiến trình đã bị dừng bởi người dùng.", "warning")
-                    return
-                p_img_path = os.path.join(doc_dir, f"page_{p_num:04d}.png")
-                if not os.path.exists(p_img_path):
-                    if opts.get("enhance_scans", True):
-                        self.log_signal.emit(f"[Trang {p_num}] Đang tẩy trắng nền & xoay thẳng trang (OpenCV)...", "info")
-                    PDFProcessor.render_page_to_image(
-                        self.file_path, p_num, dpi=250, save_path=p_img_path,
-                        enhance=opts.get("enhance_scans", True)
-                    )
-
-            # 2. Xử lý song song các trang qua ThreadPoolExecutor
+            # 1. Xử lý cuốn chiếu song song (Render + OpenCV + Gemini Vision) trên ThreadPoolExecutor
             completed_lock = threading.Lock()
             completed_count = 0
             page_results = {}
@@ -106,6 +117,15 @@ class OCRWorker(QThread):
                 # Check cache first
                 cached_data = self.cache_manager.get_page_result(doc_dir, p_num)
                 if cached_data:
+                    if not os.path.exists(page_img_path):
+                        PDFProcessor.render_page_to_image(
+                            self.file_path,
+                            p_num,
+                            dpi=250,
+                            save_path=page_img_path,
+                            enhance=opts.get("enhance_scans", True),
+                            remove_stamps=opts.get("remove_stamps", True)
+                        )
                     self.log_signal.emit(f"Trang {p_num} đã có trong bộ đệm (cache), tải kết quả...", "info")
                     p_text = cached_data.get("markdown", "")
                     p_figs = cached_data.get("figures", [])
@@ -147,14 +167,19 @@ class OCRWorker(QThread):
                 else:
                     if not os.path.exists(page_img_path):
                         if opts.get("enhance_scans", True):
-                            self.log_signal.emit(f"[Trang {p_num}] Đang tẩy trắng nền & xoay thẳng trang (OpenCV)...", "info")
+                            self.log_signal.emit(f"[Trang {p_num}] Đang kết xuất 300 DPI, khử dấu/viền đen & làm nét trang scan...", "info")
                         page_img = PDFProcessor.render_page_to_image(
-                            self.file_path, p_num, dpi=250, save_path=page_img_path,
-                            enhance=opts.get("enhance_scans", True)
+                            self.file_path,
+                            p_num,
+                            dpi=250,
+                            save_path=page_img_path,
+                            enhance=opts.get("enhance_scans", True),
+                            remove_stamps=opts.get("remove_stamps", True)
                         )
                     else:
                         from PIL import Image
-                        page_img = Image.open(page_img_path)
+                        with Image.open(page_img_path) as raw_page_im:
+                            page_img = raw_page_im.convert("RGB")
 
                     # Check for 2-column layout (Sách scan / Đề thi in 2 cột)
                     is_2col = False
@@ -296,6 +321,7 @@ class OCRWorker(QThread):
                         executor.shutdown(wait=False, cancel_futures=True)
                         return
 
+                    failed_p_num = future_to_page[future]
                     try:
                         p_num, res = future.result()
                         if res is None:
@@ -315,8 +341,28 @@ class OCRWorker(QThread):
                         self.page_completed_signal.emit(p_num, p_text, p_figs)
 
                     except Exception as page_err:
-                        self.log_signal.emit(f"Lỗi khi xử lý trang: {str(page_err)}", "error")
-                        raise page_err
+                        if total_pages == 1:
+                            self.log_signal.emit(f"Lỗi khi xử lý trang {failed_p_num}: {str(page_err)}", "error")
+                            raise page_err
+                        # Cô lập lỗi từng trang: không làm mất các trang khác trong file lớn
+                        placeholder_md = (
+                            f"**[⚠️ TRANG {failed_p_num} CHƯA NHẬN DIỆN ĐƯỢC ({str(page_err)}) — "
+                            f"HÃY CHỌN TRANG NÀY VÀ BẤM NÚT '🔄 Quét lại trang này']**"
+                        )
+                        page_results[failed_p_num] = (placeholder_md, [])
+                        with completed_lock:
+                            completed_count += 1
+                            curr_done = completed_count
+                        self.log_signal.emit(
+                            f"⚠️ Trang {failed_p_num} gặp sự cố ({str(page_err)}). Đã cô lập lỗi để tiếp tục xuất các trang còn lại!",
+                            "error"
+                        )
+                        self.progress_signal.emit(
+                            curr_done,
+                            total_pages,
+                            f"Trang {failed_p_num} lỗi - tiếp tục ({curr_done}/{total_pages})..."
+                        )
+                        self.page_completed_signal.emit(failed_p_num, placeholder_md, [])
 
             if not self.is_running:
                 return
@@ -361,7 +407,7 @@ class OCRWorker(QThread):
             full_text = "\n\n".join(all_markdown)
             docx_path = ""
             base_name = os.path.splitext(os.path.basename(self.file_path))[0]
-            out_dir = os.path.abspath("output")
+            out_dir = app_path("output")
             os.makedirs(out_dir, exist_ok=True)
 
             if opts.get("create_word", True):
@@ -444,25 +490,37 @@ class MainWindow(QMainWindow):
         self.processed_pages_data = {}  # {p_num: {"image_path": str, "markdown": str, "figures": list}}
         self.preview_page_list = []
         self.current_preview_page_idx = 0
+        self.reocr_single_page_num: Optional[int] = None
+        self.key_test_worker: Optional[KeyTestWorker] = None
 
         self._load_config()
         self._init_ui()
 
     def _load_config(self):
+        example_cfg = resource_path("config.example.json")
         if os.path.exists(CONFIG_FILE):
             try:
                 with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                     self.config = json.load(f)
             except Exception:
                 self.config = {}
-        elif os.path.exists("config.example.json"):
+        elif os.path.exists(example_cfg):
             try:
-                with open("config.example.json", "r", encoding="utf-8") as f:
+                with open(example_cfg, "r", encoding="utf-8") as f:
                     self.config = json.load(f)
             except Exception:
                 self.config = {}
         else:
             self.config = {}
+
+        # Lọc sạch mọi API Key mẫu giả ("YOUR_GEMINI_API_KEY_...") hoặc dòng rỗng
+        raw_keys = self.config.get("api_keys", [])
+        if isinstance(raw_keys, list):
+            clean_keys = []
+            for k in raw_keys:
+                if isinstance(k, str) and is_valid_api_key_format(k) and k.strip() not in clean_keys:
+                    clean_keys.append(k.strip())
+            self.config["api_keys"] = clean_keys
 
     def _save_config(self):
         try:
@@ -523,7 +581,7 @@ class MainWindow(QMainWindow):
             }
             QPushButton:hover { background-color: #138496; }
         """)
-        btn_ai_studio.clicked.connect(lambda: os.system("start https://aistudio.google.com/app/apikey"))
+        btn_ai_studio.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://aistudio.google.com/app/apikey")))
         links_layout.addWidget(btn_ai_studio)
 
         btn_guide = QPushButton("📖 Hướng dẫn sử dụng")
@@ -566,7 +624,7 @@ class MainWindow(QMainWindow):
 
         self.tabs.addTab(self.tab_convert, "📄 Ảnh, PDF -> WORD")
         self.tabs.addTab(self.tab_splitter, "✂ Chia nhỏ PDF (Sách 400 trang)")
-        self.tabs.addTab(self.tab_config, "⚙ Quản lý 3 API Keys")
+        self.tabs.addTab(self.tab_config, "⚙ Quản lý API Keys")
 
         self._setup_convert_tab()
         self._setup_splitter_tab()
@@ -660,8 +718,10 @@ class MainWindow(QMainWindow):
         self.chk_normalize_gemini.setChecked(opts.get("normalize_gemini", True))
         self.chk_toggle_tex = QCheckBox("Tự động mở Toggle TeX khi mở Word")
         self.chk_toggle_tex.setChecked(opts.get("toggle_tex", False))
-        self.chk_enhance_scans = QCheckBox("Tẩy trắng nền, khử bóng đen & xoay thẳng trang (OpenCV)")
+        self.chk_enhance_scans = QCheckBox("Tẩy trắng nền, khử bóng đen & xoay thẳng trang 300 DPI (OpenCV)")
         self.chk_enhance_scans.setChecked(opts.get("enhance_scans", True))
+        self.chk_remove_stamps = QCheckBox("🧹 Khử con dấu mộc đỏ trường học & cắt viền đen máy photocopy")
+        self.chk_remove_stamps.setChecked(opts.get("remove_stamps", True))
         self.chk_auto_columns = QCheckBox("Tự động bóc tách trang in 2 cột (Sách scan / Đề thi 2 cột)")
         self.chk_auto_columns.setChecked(opts.get("auto_detect_columns", True))
         self.chk_export_tex = QCheckBox("Xuất song song file LaTeX (.tex) cho TeXmaker / Overleaf")
@@ -670,6 +730,7 @@ class MainWindow(QMainWindow):
         col1.addWidget(self.chk_normalize_gemini)
         col1.addWidget(self.chk_toggle_tex)
         col1.addWidget(self.chk_enhance_scans)
+        col1.addWidget(self.chk_remove_stamps)
         col1.addWidget(self.chk_auto_columns)
         col1.addWidget(self.chk_export_tex)
 
@@ -835,6 +896,28 @@ class MainWindow(QMainWindow):
         right_bar.addWidget(lbl_right_title)
 
         right_bar.addStretch()
+
+        self.btn_reocr_page = QPushButton("🔄 Quét lại trang này")
+        self.btn_reocr_page.setEnabled(False)
+        self.btn_reocr_page.setToolTip("Xóa bộ đệm của riêng trang đang xem và yêu cầu AI quét lại trang này")
+        self.btn_reocr_page.setStyleSheet(
+            "QPushButton { background-color: #f59e0b; color: white; font-size: 11px; font-weight: bold; padding: 3px 8px; border-radius: 3px; }"
+            "QPushButton:hover { background-color: #d97706; }"
+            "QPushButton:disabled { background-color: #e2e8f0; color: #94a3b8; }"
+        )
+        self.btn_reocr_page.clicked.connect(self._reocr_current_page)
+        right_bar.addWidget(self.btn_reocr_page)
+
+        self.btn_save_edit_rebuild = QPushButton("💾 Lưu sửa chữ & Xuất lại Word")
+        self.btn_save_edit_rebuild.setEnabled(False)
+        self.btn_save_edit_rebuild.setToolTip("Lưu nội dung bạn vừa gõ chỉnh sửa ở khung dưới và tạo lại file Word (.docx) ngay lập tức không tốn API")
+        self.btn_save_edit_rebuild.setStyleSheet(
+            "QPushButton { background-color: #0284c7; color: white; font-size: 11px; font-weight: bold; padding: 3px 8px; border-radius: 3px; }"
+            "QPushButton:hover { background-color: #0369a1; }"
+            "QPushButton:disabled { background-color: #e2e8f0; color: #94a3b8; }"
+        )
+        self.btn_save_edit_rebuild.clicked.connect(self._save_edited_text_and_rebuild)
+        right_bar.addWidget(self.btn_save_edit_rebuild)
 
         self.btn_view_mode_page = QPushButton("Trang đang chọn")
         self.btn_view_mode_page.setCheckable(True)
@@ -1042,14 +1125,18 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.list_split_results)
 
         btn_open_folder = QPushButton("📂 Mở thư mục chứa file đã chia")
-        btn_open_folder.clicked.connect(lambda: subprocess.Popen(f'explorer "{os.path.abspath("output/split_pdf")}"'))
+        btn_open_folder.clicked.connect(lambda: self._open_folder_safe(app_path("output", "split_pdf")))
         layout.addWidget(btn_open_folder)
+
+    def _open_folder_safe(self, folder_path: str):
+        os.makedirs(folder_path, exist_ok=True)
+        os.startfile(folder_path)
 
     def _setup_config_tab(self):
         layout = QVBoxLayout(self.tab_config)
 
         # Gemini API Keys
-        key_group = QGroupBox("Danh sách Google Gemini API Keys (Xoay tua Round-Robin tự động)")
+        key_group = QGroupBox("Danh sách Google Gemini API Keys (Xoay tua đa luồng tự động)")
         key_layout = QVBoxLayout(key_group)
 
         self.list_keys = QListWidget()
@@ -1059,17 +1146,42 @@ class MainWindow(QMainWindow):
 
         add_h = QHBoxLayout()
         self.txt_new_key = QLineEdit()
-        self.txt_new_key.setPlaceholderText("Nhập API Key mới (bắt đầu bằng AQ... hoặc AIza...)")
+        self.txt_new_key.setPlaceholderText("Nhập hoặc dán 1 hay nhiều API Keys (cách nhau bằng dấu phẩy / xuống dòng)...")
+        self.txt_new_key.returnPressed.connect(self._add_key)
         add_h.addWidget(self.txt_new_key)
 
         btn_add_key = QPushButton("➕ Thêm Key")
         btn_add_key.clicked.connect(self._add_key)
         add_h.addWidget(btn_add_key)
 
+        btn_paste_keys = QPushButton("📋 Dán nhiều Keys")
+        btn_paste_keys.setToolTip("Dán nhanh toàn bộ danh sách API Key đang copy trong Clipboard (mỗi dòng 1 key)")
+        btn_paste_keys.clicked.connect(self._paste_keys_from_clipboard)
+        add_h.addWidget(btn_paste_keys)
+
         btn_del_key = QPushButton("🗑 Xóa Key")
         btn_del_key.clicked.connect(self._del_key)
         add_h.addWidget(btn_del_key)
         key_layout.addLayout(add_h)
+
+        tools_h = QHBoxLayout()
+        self.btn_test_keys = QPushButton("🩺 Kiểm tra tất cả Keys")
+        self.btn_test_keys.setStyleSheet("font-weight: bold; color: #0369a1; padding: 5px 12px;")
+        self.btn_test_keys.clicked.connect(self._test_all_keys)
+        tools_h.addWidget(self.btn_test_keys)
+
+        btn_export_keys = QPushButton("📤 Xuất Keys ra file (.json)")
+        btn_export_keys.setToolTip("Lưu danh sách API Keys ra file riêng để copy sang máy tính khác bằng USB/Zalo (không lo lộ trên GitHub)")
+        btn_export_keys.clicked.connect(self._export_keys_file)
+        tools_h.addWidget(btn_export_keys)
+
+        btn_import_keys = QPushButton("📥 Nhập Keys từ file (.json)")
+        btn_import_keys.setToolTip("Nạp nhanh file cấu hình API Keys từ máy cũ vào máy mới chỉ với 1 cú nhấp chuột")
+        btn_import_keys.clicked.connect(self._import_keys_file)
+        tools_h.addWidget(btn_import_keys)
+
+        tools_h.addStretch()
+        key_layout.addLayout(tools_h)
 
         layout.addWidget(key_group)
 
@@ -1214,7 +1326,7 @@ class MainWindow(QMainWindow):
             return
 
         chunk = self.spin_chunk_size.value()
-        out_dir = os.path.abspath("output/split_pdf")
+        out_dir = app_path("output", "split_pdf")
         created = PDFProcessor.split_pdf(pdf_path, out_dir, chunk)
 
         self.list_split_results.clear()
@@ -1223,24 +1335,118 @@ class MainWindow(QMainWindow):
 
         QMessageBox.information(self, "Thành công", f"Đã chia thành {len(created)} file PDF nhỏ trong thư mục output/split_pdf!")
 
+    def _parse_and_append_keys(self, raw_text: str) -> int:
+        existing = {self.list_keys.item(i).text().strip() for i in range(self.list_keys.count())}
+        normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n").replace(",", "\n").replace(";", "\n")
+        added = 0
+        for line in normalized.split("\n"):
+            for token in line.strip().split():
+                cand = token.strip().strip("'\"")
+                if is_valid_api_key_format(cand) and cand not in existing:
+                    self.list_keys.addItem(cand)
+                    existing.add(cand)
+                    added += 1
+        return added
+
     def _add_key(self):
-        k = self.txt_new_key.text().strip()
-        if k:
-            self.list_keys.addItem(k)
+        raw = self.txt_new_key.text().strip()
+        if not raw:
+            return
+        added = self._parse_and_append_keys(raw)
+        if added > 0:
             self.txt_new_key.clear()
+        else:
+            QMessageBox.warning(self, "Key không hợp lệ", "API Key vừa nhập không đúng định dạng hoặc đã có sẵn trong danh sách!")
+
+    def _paste_keys_from_clipboard(self):
+        clip_text = QApplication.clipboard().text() or ""
+        if not clip_text.strip():
+            QMessageBox.information(self, "Clipboard trống", "Chưa có nội dung văn bản nào trong Clipboard để dán.")
+            return
+        added = self._parse_and_append_keys(clip_text)
+        if added > 0:
+            QMessageBox.information(self, "Đã thêm API Keys", f"Đã tự động tách và thêm {added} API Key mới! Hãy bấm 'LƯU CẤU HÌNH VÀO FILE'.")
+        else:
+            QMessageBox.warning(self, "Không tìm thấy Key mới", "Không tìm thấy API Key hợp lệ nào mới trong Clipboard (hoặc tất cả đã tồn tại).")
 
     def _del_key(self):
         item = self.list_keys.currentItem()
         if item:
             self.list_keys.takeItem(self.list_keys.row(item))
 
-    def _save_config_from_ui(self):
-        keys = [self.list_keys.item(i).text() for i in range(self.list_keys.count())]
-        self.config["api_keys"] = keys
-        self.config["model"] = self.cb_model.currentText()
-        self.config["slow_threshold_seconds"] = self.spin_threshold.value()
-        self.config["concurrent_workers"] = self.spin_workers.value()
-        self.config["options"] = {
+    def _test_all_keys(self):
+        keys = [self.list_keys.item(i).text().strip() for i in range(self.list_keys.count()) if is_valid_api_key_format(self.list_keys.item(i).text())]
+        if not keys:
+            QMessageBox.warning(self, "Chưa có Key", "Danh sách chưa có API Key nào để kiểm tra!")
+            return
+        self.btn_test_keys.setEnabled(False)
+        self.btn_test_keys.setText("⏳ Đang kiểm tra Keys...")
+        model = self.cb_model.currentText()
+        self.key_test_worker = KeyTestWorker(keys, model)
+        self.key_test_worker.result_signal.connect(self._on_test_keys_finished)
+        self.key_test_worker.start()
+
+    def _on_test_keys_finished(self, results: list):
+        self.btn_test_keys.setEnabled(True)
+        self.btn_test_keys.setText("🩺 Kiểm tra tất cả Keys")
+        lines = []
+        ok_count = 0
+        for idx_num, key, ok, detail in results:
+            masked = f"{key[:10]}...{key[-4:]}" if len(key) > 16 else key
+            icon = "✅" if ok else "❌"
+            if ok:
+                ok_count += 1
+            lines.append(f"{icon} Key #{idx_num} ({masked}): {detail}")
+        summary = f"Kết quả kiểm tra với model '{self.cb_model.currentText()}': {ok_count}/{len(results)} Key hoạt động tốt.\n\n" + "\n".join(lines)
+        QMessageBox.information(self, "Kết quả kiểm tra API Keys", summary)
+
+    def _export_keys_file(self):
+        keys = [self.list_keys.item(i).text().strip() for i in range(self.list_keys.count()) if is_valid_api_key_format(self.list_keys.item(i).text())]
+        if not keys:
+            QMessageBox.warning(self, "Chưa có Key", "Chưa có API Key nào để xuất!")
+            return
+        save_path, _ = QFileDialog.getSaveFileName(self, "Xuất file cấu hình API Keys", "gemini_keys_backup.json", "JSON Files (*.json)")
+        if not save_path:
+            return
+        payload = {
+            "api_keys": keys,
+            "model": self.cb_model.currentText(),
+            "concurrent_workers": self.spin_workers.value(),
+            "slow_threshold_seconds": self.spin_threshold.value()
+        }
+        with open(save_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        QMessageBox.information(self, "Xuất thành công", f"Đã lưu {len(keys)} API Keys ra file:\n{save_path}\n\nBạn có thể copy file này sang máy khác và bấm 'Nhập Keys từ file'.")
+
+    def _import_keys_file(self):
+        open_path, _ = QFileDialog.getOpenFileName(self, "Chọn file chứa API Keys (.json hoặc .txt)", "", "JSON / Text (*.json *.txt)")
+        if not open_path or not os.path.exists(open_path):
+            return
+        try:
+            with open(open_path, "r", encoding="utf-8") as f:
+                raw = f.read()
+            added = 0
+            if open_path.lower().endswith(".json"):
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    for k in data.get("api_keys", []):
+                        added += self._parse_and_append_keys(str(k))
+                    if data.get("model"):
+                        self.cb_model.setCurrentText(str(data["model"]))
+                    if data.get("concurrent_workers"):
+                        self.spin_workers.setValue(int(data["concurrent_workers"]))
+                elif isinstance(data, list):
+                    for k in data:
+                        added += self._parse_and_append_keys(str(k))
+            else:
+                added = self._parse_and_append_keys(raw)
+
+            self._save_config_from_ui()
+        except Exception as e:
+            QMessageBox.critical(self, "Lỗi đọc file", f"Không thể nạp file cấu hình: {e}")
+
+    def _collect_ui_options(self) -> Dict[str, Any]:
+        return {
             "create_word": self.chk_create_word.isChecked(),
             "normalize_gemini": self.chk_normalize_gemini.isChecked(),
             "toggle_tex": self.chk_toggle_tex.isChecked(),
@@ -1252,12 +1458,21 @@ class MainWindow(QMainWindow):
             "smart_layout": self.chk_smart_layout.isChecked(),
             "format_multiple_choice": self.chk_format_mc.isChecked(),
             "enhance_scans": self.chk_enhance_scans.isChecked(),
+            "remove_stamps": self.chk_remove_stamps.isChecked(),
             "auto_detect_columns": self.chk_auto_columns.isChecked(),
             "export_tex": self.chk_export_tex.isChecked(),
             "mcmix_compat": self.chk_mcmix.isChecked()
         }
+
+    def _save_config_from_ui(self):
+        keys = [self.list_keys.item(i).text().strip() for i in range(self.list_keys.count()) if is_valid_api_key_format(self.list_keys.item(i).text())]
+        self.config["api_keys"] = keys
+        self.config["model"] = self.cb_model.currentText()
+        self.config["slow_threshold_seconds"] = self.spin_threshold.value()
+        self.config["concurrent_workers"] = self.spin_workers.value()
+        self.config["options"] = self._collect_ui_options()
         self._save_config()
-        QMessageBox.information(self, "Thành công", "Đã lưu cấu hình thành công!")
+        QMessageBox.information(self, "Thành công", f"Đã lưu cấu hình thành công ({len(keys)} API Keys)!")
 
     def _start_conversion(self):
         # Validate batch files or input path
@@ -1269,29 +1484,23 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Lỗi", "Vui lòng chọn file PDF hoặc Ảnh trước!")
                 return
 
-        keys = self.config.get("api_keys", [])
+        ui_keys = [self.list_keys.item(i).text().strip() for i in range(self.list_keys.count()) if is_valid_api_key_format(self.list_keys.item(i).text())]
+        if ui_keys:
+            self.config["api_keys"] = ui_keys
+        keys = [k for k in self.config.get("api_keys", []) if is_valid_api_key_format(k)]
         if not keys:
-            QMessageBox.warning(self, "Thiếu API Key", "Vui lòng thêm ít nhất 1 Gemini API Key trong tab Cấu hình!")
+            QMessageBox.warning(self, "Thiếu API Key", "Vui lòng thêm ít nhất 1 Gemini API Key hợp lệ trong tab '⚙ Quản lý API Keys'!")
+            self.tabs.setCurrentIndex(2)
             return
 
         # Update options in config
-        self.config["options"] = {
-            "create_word": self.chk_create_word.isChecked(),
-            "normalize_gemini": self.chk_normalize_gemini.isChecked(),
-            "toggle_tex": self.chk_toggle_tex.isChecked(),
-            "compact_paper_saver": self.chk_compact_paper_saver.isChecked(),
-            "vietnamese_in_math": self.chk_vietnamese_math.isChecked(),
-            "decorate_word": self.chk_decorate_word.isChecked(),
-            "detect_and_insert_images": self.chk_detect_images.isChecked(),
-            "ai_geometry_redraw": self.chk_ai_redraw.isChecked(),
-            "smart_layout": self.chk_smart_layout.isChecked(),
-            "format_multiple_choice": self.chk_format_mc.isChecked(),
-            "enhance_scans": self.chk_enhance_scans.isChecked(),
-            "auto_detect_columns": self.chk_auto_columns.isChecked(),
-            "export_tex": self.chk_export_tex.isChecked(),
-            "mcmix_compat": self.chk_mcmix.isChecked()
-        }
+        self.config["model"] = self.cb_model.currentText()
+        self.config["slow_threshold_seconds"] = self.spin_threshold.value()
+        self.config["concurrent_workers"] = self.spin_workers.value()
+        self.config["options"] = self._collect_ui_options()
+        self._save_config()
 
+        self.reocr_single_page_num = None
         self.batch_index = 0
         self.batch_completed = []
 
@@ -1410,6 +1619,10 @@ class MainWindow(QMainWindow):
             self.lbl_page_counter.setText("0 / 0")
             self.btn_prev_page.setEnabled(False)
             self.btn_next_page.setEnabled(False)
+            if hasattr(self, "btn_reocr_page"):
+                self.btn_reocr_page.setEnabled(False)
+            if hasattr(self, "btn_save_edit_rebuild"):
+                self.btn_save_edit_rebuild.setEnabled(False)
             self.lbl_page_image.setPixmap(QPixmap())
             self.lbl_page_image.setText("Chưa có trang scan nào để xem trước.\nNhấn 'GỬI YÊU CẦU XỬ LÝ' để bắt đầu số hóa.")
             return
@@ -1422,6 +1635,11 @@ class MainWindow(QMainWindow):
         self.lbl_page_counter.setText(f"Trang {p_num} ({idx + 1}/{total})")
         self.btn_prev_page.setEnabled(idx > 0)
         self.btn_next_page.setEnabled(idx < total - 1)
+        is_busy = bool(self.worker and self.worker.isRunning())
+        if hasattr(self, "btn_reocr_page"):
+            self.btn_reocr_page.setEnabled(not is_busy)
+        if hasattr(self, "btn_save_edit_rebuild"):
+            self.btn_save_edit_rebuild.setEnabled((not is_busy) and self.btn_view_mode_page.isChecked())
 
         # Cập nhật ảnh cột trái (Scan gốc)
         page_data = self.processed_pages_data.get(p_num, {})
@@ -1474,6 +1692,34 @@ class MainWindow(QMainWindow):
         self._update_preview_display()
 
     def _on_finished(self, docx_path: str, full_text: str, all_figures: list, all_markdown: list, per_page_image_maps: dict):
+        # Xử lý riêng khi người dùng bấm "🔄 Quét lại trang này" cho 1 trang lẻ
+        if self.reocr_single_page_num is not None:
+            target_p = self.reocr_single_page_num
+            self.reocr_single_page_num = None
+            self.btn_send.setEnabled(True)
+            self.btn_send.setText("🚀 GỬI YÊU CẦU XỬ LÝ (CHUYỂN SANG WORD)")
+
+            new_md = all_markdown[0] if all_markdown else ""
+            if target_p in self.last_pages_processed:
+                p_idx = self.last_pages_processed.index(target_p)
+                if p_idx < len(self.last_markdown_pages):
+                    self.last_markdown_pages[p_idx] = new_md
+
+            # Thay thế danh sách hình của riêng trang target_p
+            other_figs = [f for f in self.current_figures if f.get("page_num") != target_p]
+            merged_figs = other_figs + list(all_figures)
+            merged_figs.sort(key=lambda x: (x.get("page_num", 1), x.get("id", "")))
+            for idx_f, fig in enumerate(merged_figs, 1):
+                fig["display_num"] = idx_f
+            self.current_figures = merged_figs
+
+            self.btn_review_images.setEnabled(True)
+            self.btn_review_images.setText(f"🖼 Xem lại & chỉnh hình ảnh ({len(self.current_figures)} hình)")
+            self._update_preview_display()
+            self._rebuild_word_with_figures(silent=True)
+            QMessageBox.information(self, "Quét lại hoàn tất", f"Đã quét lại Trang {target_p} và cập nhật xong file Word (.docx)!")
+            return
+
         self.batch_completed.append((self.last_file_path, docx_path))
         self.last_docx_path = docx_path
         self.current_figures = all_figures
@@ -1484,7 +1730,7 @@ class MainWindow(QMainWindow):
             self.btn_open_word.setEnabled(True)
 
         base_name = os.path.splitext(os.path.basename(self.last_file_path))[0] if self.last_file_path else ""
-        candidate_tex = os.path.join(os.path.abspath("output"), f"{base_name}_Converted.tex")
+        candidate_tex = os.path.join(app_path("output"), f"{base_name}_Converted.tex")
         if os.path.exists(candidate_tex):
             self.last_tex_path = candidate_tex
             self.btn_open_tex.setEnabled(True)
@@ -1547,6 +1793,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Hoàn tất chuyển đổi", msg)
 
     def _on_error(self, err_msg: str):
+        self.reocr_single_page_num = None
         self.log_viewer.append_log(f"Lỗi: {err_msg}", "error")
         if self.batch_index + 1 < len(self.batch_queue):
             reply = QMessageBox.question(
@@ -1562,7 +1809,78 @@ class MainWindow(QMainWindow):
 
         self.btn_send.setEnabled(True)
         self.btn_send.setText("🚀 GỬI YÊU CẦU XỬ LÝ (CHUYỂN SANG WORD)")
+        self._update_preview_display()
         QMessageBox.critical(self, "Lỗi xử lý", f"Đã xảy ra lỗi: {err_msg}")
+
+    def _reocr_current_page(self):
+        if not self.last_file_path or not os.path.exists(self.last_file_path) or not self.preview_page_list:
+            return
+        if self.worker and self.worker.isRunning():
+            return
+
+        p_num = self.preview_page_list[self.current_preview_page_idx]
+        doc_dir = self.cache_manager.get_document_cache_dir(self.last_file_path)
+        self.cache_manager.clear_page_cache(doc_dir, p_num)
+
+        self.config["options"] = self._collect_ui_options()
+        # Tạm tắt create_word trong worker lẻ vì _on_finished sẽ tổng hợp đủ mọi trang và rebuild Word
+        worker_cfg = dict(self.config)
+        worker_opts = dict(worker_cfg.get("options", {}))
+        worker_opts["create_word"] = False
+        worker_opts["export_tex"] = False
+        worker_cfg["options"] = worker_opts
+
+        self.reocr_single_page_num = p_num
+        self.btn_send.setEnabled(False)
+        self.btn_reocr_page.setEnabled(False)
+        self.btn_save_edit_rebuild.setEnabled(False)
+        self.btn_send.setText(f"⏳ ĐANG QUÉT LẠI TRANG {p_num}...")
+        self.log_viewer.show()
+        self.log_viewer.append_log(f"🔄 Bắt đầu xóa cache và quét lại Trang {p_num}...", "info")
+
+        self.worker = OCRWorker(self.last_file_path, [p_num], worker_cfg, self.cache_manager)
+        self.worker.log_signal.connect(self.log_viewer.append_log)
+        self.worker.progress_signal.connect(self._on_progress)
+        self.worker.page_completed_signal.connect(self._on_page_completed)
+        self.worker.finished_signal.connect(self._on_finished)
+        self.worker.error_signal.connect(self._on_error)
+        self.worker.start()
+
+    def _save_edited_text_and_rebuild(self):
+        if not self.last_file_path or not self.preview_page_list:
+            return
+        if not self.btn_view_mode_page.isChecked():
+            QMessageBox.information(
+                self,
+                "Chuyển sang chế độ Trang đang chọn",
+                "Vui lòng chọn tab 'Trang đang chọn' để chỉnh sửa chính xác nội dung từng trang trước khi lưu!"
+            )
+            self.btn_view_mode_page.setChecked(True)
+            return
+
+        p_num = self.preview_page_list[self.current_preview_page_idx]
+        edited_md = self.txt_result.toPlainText()
+
+        if p_num in self.processed_pages_data:
+            self.processed_pages_data[p_num]["markdown"] = edited_md
+
+        if p_num in self.last_pages_processed:
+            p_idx = self.last_pages_processed.index(p_num)
+            if p_idx < len(self.last_markdown_pages):
+                self.last_markdown_pages[p_idx] = edited_md
+
+        # Lưu cập nhật vào cache để không mất khi mở lại
+        try:
+            doc_dir = self.cache_manager.get_document_cache_dir(self.last_file_path)
+            existing = self.cache_manager.get_page_result(doc_dir, p_num) or {}
+            existing["markdown"] = edited_md
+            if "figures" not in existing:
+                existing["figures"] = [f for f in self.current_figures if f.get("page_num") == p_num]
+            self.cache_manager.save_page_result(doc_dir, p_num, existing)
+        except Exception:
+            pass
+
+        self._rebuild_word_with_figures()
 
     def _open_word_file(self):
         if self.last_docx_path and os.path.exists(self.last_docx_path):
@@ -1573,7 +1891,7 @@ class MainWindow(QMainWindow):
             os.startfile(self.last_tex_path)
         else:
             base_name = os.path.splitext(os.path.basename(self.last_file_path))[0] if self.last_file_path else ""
-            candidate = os.path.join(os.path.abspath("output"), f"{base_name}_Converted.tex")
+            candidate = os.path.join(app_path("output"), f"{base_name}_Converted.tex")
             if os.path.exists(candidate):
                 self.last_tex_path = candidate
                 os.startfile(candidate)
@@ -1581,7 +1899,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Chưa có file", "Chưa tìm thấy file .tex được xuất. Vui lòng chạy chuyển đổi trước!")
 
     def _open_output_folder(self):
-        out_dir = os.path.abspath("output")
+        out_dir = app_path("output")
         os.makedirs(out_dir, exist_ok=True)
         os.startfile(out_dir)
 
@@ -1636,13 +1954,14 @@ class MainWindow(QMainWindow):
             self.btn_review_images.setText(f"🖼 Xem lại & chỉnh hình ảnh ({len(self.current_figures)} hình)")
             self._rebuild_word_with_figures()
 
-    def _rebuild_word_with_figures(self):
+    def _rebuild_word_with_figures(self, silent: bool = False):
         """Re-synthesizes the Word document using the updated figures and crop selections without re-calling Gemini."""
         if not self.last_file_path or not self.last_markdown_pages:
             return
 
         base_name = os.path.splitext(os.path.basename(self.last_file_path))[0]
-        out_dir = os.path.abspath("output")
+        out_dir = app_path("output")
+        os.makedirs(out_dir, exist_ok=True)
         docx_path = os.path.join(out_dir, f"{base_name}_Converted.docx")
 
         # Build per-page image maps containing ONLY selected figures
@@ -1698,8 +2017,9 @@ class MainWindow(QMainWindow):
             self.last_tex_path = tex_path
             self.btn_open_tex.setEnabled(True)
 
-        QMessageBox.information(
-            self,
-            "Cập nhật thành công",
-            f"Đã cập nhật file Word & LaTeX với các hình ảnh và khung cắt mới:\n{os.path.basename(docx_path)}"
-        )
+        if not silent:
+            QMessageBox.information(
+                self,
+                "Cập nhật thành công",
+                f"Đã cập nhật file Word & LaTeX thành công:\n{os.path.basename(docx_path)}"
+            )

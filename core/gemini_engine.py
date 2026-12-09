@@ -6,8 +6,10 @@ import io
 import re
 import threading
 import logging
-from typing import List, Dict, Any, Optional, Callable
+from typing import List, Dict, Any, Optional, Callable, Tuple
 from PIL import Image
+
+from core.app_paths import is_valid_api_key_format
 
 logger = logging.getLogger("GeminiEngine")
 
@@ -62,6 +64,30 @@ Chỉ trả về DUY NHẤT một chuỗi JSON hợp lệ với cấu trúc sau:
   "markdown": "Toàn bộ nội dung văn bản và công thức toán học của trang, chứa các thẻ [HINH_1] đúng vị trí..."
 }"""
 
+RESPONSE_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "figures": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "id": {"type": "STRING"},
+                    "box_2d": {
+                        "type": "ARRAY",
+                        "items": {"type": "NUMBER"}
+                    },
+                    "description": {"type": "STRING"}
+                },
+                "required": ["id", "box_2d", "description"]
+            }
+        },
+        "markdown": {"type": "STRING"}
+    },
+    "required": ["figures", "markdown"]
+}
+
+
 class GeminiEngine:
     def __init__(
         self,
@@ -70,12 +96,38 @@ class GeminiEngine:
         slow_threshold_seconds: float = 15.0,
         log_callback: Optional[Callable[[str, str], None]] = None
     ):
-        self.api_keys = [k.strip() for k in api_keys if k.strip()]
+        self.api_keys = [k.strip() for k in api_keys if is_valid_api_key_format(k)]
         self.model = model
         self.slow_threshold = slow_threshold_seconds
         self.log_callback = log_callback or (lambda msg, level: None)
         self.current_key_idx = 0
         self._lock = threading.Lock()
+        self._schema_supported = True
+
+    @staticmethod
+    def test_api_key(api_key: str, model: str = "gemini-3.5-flash-lite", timeout: float = 10.0) -> Tuple[bool, str]:
+        """Kiểm tra nhanh một API key có hoạt động hợp lệ hay không."""
+        key = (api_key or "").strip()
+        if not is_valid_api_key_format(key):
+            return False, "Sai định dạng Key"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        headers = {"Content-Type": "application/json", "X-goog-api-key": key}
+        payload = {
+            "contents": [{"parts": [{"text": "OK"}]}],
+            "generationConfig": {"maxOutputTokens": 5, "temperature": 0.0}
+        }
+        try:
+            t0 = time.time()
+            resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+            ms = int((time.time() - t0) * 1000)
+            if resp.status_code == 200:
+                return True, f"Hợp lệ ({ms}ms)"
+            if resp.status_code == 429:
+                return True, f"Hợp lệ - Đang chạm hạn mức tạm thời 429 ({ms}ms)"
+            err_msg = resp.text[:100].replace("\n", " ")
+            return False, f"HTTP {resp.status_code}: {err_msg}"
+        except Exception as e:
+            return False, f"Lỗi kết nối: {e}"
 
     def log(self, message: str, level: str = "info"):
         """level can be 'info' (green/white), 'warning' (orange), 'error' (red), 'debug' (blue)"""
@@ -86,7 +138,7 @@ class GeminiEngine:
     def get_current_key(self) -> str:
         with self._lock:
             if not self.api_keys:
-                raise ValueError("Không có API Key nào được cấu hình!")
+                raise ValueError("Không có API Key hợp lệ nào được cấu hình!")
             return self.api_keys[self.current_key_idx]
 
     def rotate_to_next_key(self, reason: str = ""):
@@ -101,6 +153,24 @@ class GeminiEngine:
             "warning"
         )
 
+    @staticmethod
+    def _encode_image_for_vision(image: Image.Image, max_side: int = 2400) -> str:
+        """
+        Chuẩn hóa ảnh gửi tới Gemini Vision:
+        - Giữ nguyên độ nét 300 DPI lên tới cạnh dài 2400px (dùng LANCZOS nếu trang quá khổ).
+        - Nén JPEG quality=92, subsampling=0 (4:4:4) giữ viền chữ toán học siêu nét, tải lên nhanh.
+        """
+        img_rgb = image.convert("RGB")
+        w, h = img_rgb.size
+        if max(w, h) > max_side:
+            scale = max_side / float(max(w, h))
+            new_size = (max(1, int(w * scale)), max(1, int(h * scale)))
+            img_rgb = img_rgb.resize(new_size, Image.Resampling.LANCZOS)
+
+        buffered = io.BytesIO()
+        img_rgb.save(buffered, format="JPEG", quality=92, subsampling=0, optimize=True)
+        return base64.b64encode(buffered.getvalue()).decode("utf-8")
+
     def process_page_image(
         self,
         image: Image.Image,
@@ -109,14 +179,13 @@ class GeminiEngine:
         recursion_depth: int = 0
     ) -> Dict[str, Any]:
         """
-        Sends page image to Gemini with auto-retry and multi-key rotation.
-        Supports preferred_key_idx for thread-safe concurrent execution across multiple keys!
-        Returns a dict with 'markdown' and 'figures'.
+        Sends page image to Gemini with auto-retry, multi-key rotation,
+        structured JSON schema, and automatic halved-page fallback on RECITATION or MAX_TOKENS.
         """
-        # Convert image to JPEG/PNG bytes
-        buffered = io.BytesIO()
-        image.save(buffered, format="JPEG", quality=90)
-        img_base64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
+        if not self.api_keys:
+            raise ValueError("Danh sách API Key trống hoặc chưa có Key hợp lệ!")
+
+        img_base64 = self._encode_image_for_vision(image)
 
         max_attempts = max(6, len(self.api_keys) * 3)
         attempt = 0
@@ -146,8 +215,8 @@ class GeminiEngine:
 
             if not use_anti_recitation:
                 user_prompt = (
-                    f"Hãy đọc và số hóa trang sách toán số {page_num} này theo quy tắc JSON đã nêu. "
-                    f"Trình bày các bài toán thực tế rõ ràng, bọc các đại lượng và số đo trong $...$."
+                    f"Hãy đọc và số hóa đầy đủ trang sách/đề thi toán số {page_num} này theo quy tắc JSON đã nêu. "
+                    f"Trình bày các bài toán thực tế rõ ràng, bọc đầy đủ biểu thức và số đo trong $...$."
                 )
             else:
                 user_prompt = (
@@ -156,6 +225,14 @@ class GeminiEngine:
                     f"mỗi câu văn hoặc số liệu đo lường viết trên một dòng riêng biệt, công thức bọc trong $...$. "
                     f"Gắn thẻ [HINH_X] tương ứng vị trí các hình vẽ."
                 )
+
+            gen_config: Dict[str, Any] = {
+                "responseMimeType": "application/json",
+                "temperature": 0.1,
+                "maxOutputTokens": 8192
+            }
+            if self._schema_supported:
+                gen_config["responseSchema"] = RESPONSE_SCHEMA
 
             payload = {
                 "systemInstruction": {
@@ -174,15 +251,11 @@ class GeminiEngine:
                         ]
                     }
                 ],
-                "generationConfig": {
-                    "responseMimeType": "application/json",
-                    "temperature": 0.1
-                }
+                "generationConfig": gen_config
             }
 
             try:
-                # 45-second HTTP timeout
-                response = requests.post(url, headers=headers, json=payload, timeout=45)
+                response = requests.post(url, headers=headers, json=payload, timeout=55)
                 elapsed = time.time() - start_time
 
                 if response.status_code == 200:
@@ -201,11 +274,20 @@ class GeminiEngine:
                     content = cand.get("content", {})
                     parts = content.get("parts", [])
 
+                    # Nếu trang quá dày chạm trần MAX_TOKENS -> tự động chia đôi trang để không mất nửa cuối!
+                    if finish_reason == "MAX_TOKENS" and recursion_depth < 1:
+                        self.log(
+                            f"[Trang {page_num}] ⚠️ Trang có mật độ chữ/công thức cực lớn (chạm trần MAX_TOKENS). "
+                            f"Đang tự động chia đôi Nửa trên / Nửa dưới để không sót nội dung...",
+                            "warning"
+                        )
+                        return self._process_halved_page(image, page_num, local_key_idx, recursion_depth=recursion_depth + 1)
+
                     if not parts:
                         if finish_reason == "RECITATION":
                             recitation_count += 1
                             self.log(
-                                f"[Trang {page_num}] ⚠️ Phát hiện bộ lọc bản quyền Google (Recitation Filter). Đang tự động kích hoạt chế độ bóc tách chống Recitation...",
+                                f"[Trang {page_num}] ⚠️ Phát hiện bộ lọc bản quyền Google (Recitation Filter). Đang kích hoạt chế độ chống Recitation...",
                                 "warning"
                             )
                             use_anti_recitation = True
@@ -217,10 +299,6 @@ class GeminiEngine:
                                     )
                                     return self._process_halved_page(image, page_num, local_key_idx, recursion_depth=recursion_depth + 1)
                                 else:
-                                    self.log(
-                                        f"[Trang {page_num}] ⚠️ Đã đạt giới hạn chia trang (depth={recursion_depth}), tiếp tục thử API key tiếp theo...",
-                                        "warning"
-                                    )
                                     local_key_idx = (local_key_idx + 1) % len(self.api_keys)
                                     continue
                             time.sleep(1)
@@ -237,17 +315,15 @@ class GeminiEngine:
                             continue
 
                     raw_text = parts[0].get("text", "")
-                    
+
                     self.log(
                         f"[Trang {page_num}] Chuyển đổi thành công bằng API {key_num} với model {self.model} ({elapsed:.1f} giây).",
                         "success"
                     )
 
-                    # Check if response was unusually slow (> threshold)
                     if elapsed >= self.slow_threshold and len(self.api_keys) > 1:
                         self.rotate_to_next_key(f"[Trang {page_num}] Mất {elapsed:.1f}s - chậm hơn bình thường (ngưỡng {self.slow_threshold}s).")
 
-                    # Parse JSON
                     return self._clean_and_parse_json(raw_text)
 
                 elif response.status_code == 429:
@@ -256,10 +332,13 @@ class GeminiEngine:
                     wait_time = min(15.0, 3.0 * attempt)
                     self.log(f"[Trang {page_num}] Chuyển sang API {local_key_idx + 1}, tạm dừng {wait_time:.1f}s để hồi hạn mức...", "info")
                     time.sleep(wait_time)
+                elif response.status_code == 400 and self._schema_supported and "responseSchema" in response.text:
+                    self.log(f"[Trang {page_num}] Model không hỗ trợ responseSchema, tự động tắt schema và thử lại...", "warning")
+                    self._schema_supported = False
+                    continue
                 else:
                     err_text = response.text[:150]
                     self.log(f"[Trang {page_num}] API {key_num} báo lỗi HTTP {response.status_code}: {err_text}", "error")
-                    # Tự động fallback sang gemini-3.5-flash-lite nếu model bị 404
                     if response.status_code == 404 and ("not found" in err_text.lower() or "no longer available" in err_text.lower()):
                         fallback_model = "gemini-3.5-flash-lite" if self.model != "gemini-3.5-flash-lite" else "gemini-flash-lite-latest"
                         self.log(f"[Trang {page_num}] 🔄 Model '{self.model}' không còn khả dụng, tự động chuyển sang '{fallback_model}'...", "warning")
@@ -268,7 +347,7 @@ class GeminiEngine:
                     time.sleep(2)
 
             except requests.exceptions.Timeout:
-                self.log(f"[Trang {page_num}] API {key_num} quá thời gian chờ (Timeout sau 45s).", "error")
+                self.log(f"[Trang {page_num}] API {key_num} quá thời gian chờ (Timeout sau 55s).", "error")
                 local_key_idx = (local_key_idx + 1) % len(self.api_keys)
             except Exception as e:
                 self.log(f"[Trang {page_num}] Lỗi xử lý API {key_num}: {str(e)}", "error")
@@ -285,7 +364,7 @@ class GeminiEngine:
         recursion_depth: int = 1
     ) -> Dict[str, Any]:
         """
-        Chia trang theo chiều dọc (Top half / Bottom half) để vượt qua bộ lọc Recitation.
+        Chia trang theo chiều dọc (Top half / Bottom half) để vượt qua bộ lọc Recitation hoặc giới hạn MAX_TOKENS.
         Tự động mapping tọa độ box_2d của nửa dưới về tọa độ 0..1000 của toàn trang.
         """
         w, h = image.size
@@ -304,7 +383,6 @@ class GeminiEngine:
         figs_top = resp_top.get("figures", [])
         figs_bot = resp_bot.get("figures", [])
 
-        # Map y coordinates of bottom figures
         h_bot = h - max(0, split_y - 15)
         y_offset_px = max(0, split_y - 15)
 
@@ -341,18 +419,12 @@ class GeminiEngine:
         r"""
         Fixes unescaped LaTeX commands in JSON strings where single backslashes collide
         with standard JSON escape codes (\t, \f, \b, \r, \n).
-        Without this, \text becomes \x09ext (TAB + 'ext'), \frac becomes \x0crac (FF + 'rac'), etc.
         """
         latex_cmds = (
-            # Commands starting with \t
             r'text|textbf|textit|texttt|tfrac|tan|tanh|theta|times|to|tau|top|triangle|thickapprox|thicksim|tilde|tag|'
-            # Commands starting with \f
             r'dfrac|frac|forall|flat|footnotesize|'
-            # Commands starting with \b
             r'bar|beta|begin|binom|mathbf|boldsymbol|bullet|bot|bmod|box|Box|breve|bigcap|bigcup|bigodot|bigoplus|bigotimes|'
-            # Commands starting with \r
             r'right|rho|rangle|rightarrow|Rightarrow|rfloor|rceil|Re|'
-            # Commands starting with \n
             r'nu|not|natural|newline|nabla|neq|neg|notin|normalsize|nonumber'
         )
         pattern = rf'(?<!\\)\\({latex_cmds})\b'
@@ -368,10 +440,8 @@ class GeminiEngine:
             cleaned = cleaned[:-3]
         cleaned = cleaned.strip()
 
-        # Fix unescaped LaTeX commands before json.loads so \t, \f, \b etc. are not eaten
         cleaned = self._fix_json_latex_escapes(cleaned)
 
-        # 1. Try standard json.loads first
         try:
             data = json.loads(cleaned)
             if isinstance(data, dict):
@@ -382,7 +452,6 @@ class GeminiEngine:
         except Exception as e:
             logger.debug(f"json.loads failed on cleaned response, trying fallback: {e}")
 
-        # 2. Advanced regex parser for unescaped LaTeX backslashes (\dfrac, \left, etc.)
         figures = []
         fig_match = re.search(r'"figures"\s*:\s*(\[\s*\{.*?\}\s*\])', cleaned, flags=re.DOTALL)
         if fig_match:
@@ -391,8 +460,6 @@ class GeminiEngine:
             except Exception as e:
                 logger.debug(f"Regex figures json parse failed: {e}")
 
-        md_text = ""
-        # Match markdown field cleanly
         md_match = re.search(r'"markdown"\s*:\s*"(.*?)"(?:\s*,\s*"figures"|\s*\}\s*$)', cleaned, flags=re.DOTALL)
         if not md_match:
             md_match = re.search(r'"markdown"\s*:\s*"(.*)"\s*\}\s*$', cleaned, flags=re.DOTALL)
@@ -402,10 +469,8 @@ class GeminiEngine:
             md_text = md_text.replace(r'\n', '\n').replace(r'\"', '"')
             return {"markdown": md_text, "figures": figures}
 
-        # Fallback if model returned plain text instead of strict JSON
         logger.warning("Gemini trả về văn bản tự do thay vì JSON, fallback dùng raw markdown.")
         return {
             "markdown": raw_text,
             "figures": []
         }
-

@@ -258,14 +258,22 @@ class AIGeometryArtist:
                 tf.write(safe_wrapped_code)
 
             python_exe = sys.executable
-            # Gọi tiến trình con chạy script
-            result = subprocess.run(
-                [python_exe, temp_file],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=18
-            )
+            if getattr(sys, "frozen", False):
+                cmd = [python_exe, "--render-figure", temp_file]
+            else:
+                cmd = [python_exe, temp_file]
+
+            run_kwargs = {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "timeout": 18,
+            }
+            if os.name == "nt":
+                run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+            # Gọi tiến trình con chạy script ẩn (không nháy CMD, không nhân bản GUI .exe)
+            result = subprocess.run(cmd, **run_kwargs)
 
             if result.returncode == 0 and os.path.exists(expected_output_path):
                 return True

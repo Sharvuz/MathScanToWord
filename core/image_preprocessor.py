@@ -1,15 +1,17 @@
-import os
 import cv2
 import numpy as np
 from PIL import Image
 from typing import Optional, Tuple
 
+
 class ImagePreprocessor:
     """
-    Intelligent computer vision pre-processor for scanned or photographed Math/KHTN pages:
-    - Background whitening & gutter shadow removal (removes yellow paper, spine folds, uneven light)
-    - Auto-deskewing (straightens tilted scans with sub-degree accuracy)
-    - Dynamic range contrast enhancement & sharpening (sharpens geometry diagrams & math symbols)
+    Bộ tiền xử lý thị giác máy tính chuyên sâu cho Sách & Đề thi Toán/KHTN Scan:
+    - Tự động cắt/tẩy viền đen photocopy & bóng mép máy scan (trim_scanner_borders)
+    - Tự động khử con dấu đỏ trường học & bút mực màu đè lên chữ đen (remove_color_stamps_and_watermarks)
+    - Tẩy trắng nền giấy ố vàng, khử bóng gáy sách kèm bảo toàn nét mờ CLAHE (whiten_background)
+    - Xoay dựng đứng trang bị quét ngang 90°/270° và nắn thẳng góc nghiêng nhỏ (deskew)
+    - Nắn phẳng ảnh chụp điện thoại nghiêng phối cảnh 4 đỉnh (dewarp_pil_photo)
     """
 
     @staticmethod
@@ -21,10 +23,114 @@ class ImagePreprocessor:
         return Image.fromarray(cv2.cvtColor(cv_img, cv2.COLOR_BGR2RGB))
 
     @classmethod
+    def trim_scanner_borders(cls, cv_img: np.ndarray) -> np.ndarray:
+        """
+        Tự động phát hiện và tẩy trắng các dải viền đen đặc ở 4 mép trang do nắp máy photocopy/máy scan tạo ra.
+        Giúp thuật toán Otsu, tính góc nghiêng (Deskew), nhận diện 2 cột và cắt hình không bị nhiễu bởi vệt đen mép giấy.
+        """
+        h, w = cv_img.shape[:2]
+        if h < 120 or w < 120:
+            return cv_img
+
+        out = cv_img.copy()
+        gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY) if len(out.shape) == 3 else out
+        white_val = (255, 255, 255) if len(out.shape) == 3 else 255
+
+        max_top = int(h * 0.035)
+        max_bot = int(h * 0.035)
+        max_left = int(w * 0.035)
+        max_right = int(w * 0.035)
+
+        # Top margin scan bar
+        cut_t = 0
+        for y in range(max_top):
+            if np.mean(gray[y, :] < 115) > 0.58:
+                cut_t = y + 1
+            elif cut_t > 0 and np.mean(gray[y, :] < 150) > 0.45:
+                cut_t = y + 1
+            else:
+                if cut_t > 0:
+                    break
+        if cut_t > 0:
+            out[:min(h, cut_t + 2), :] = white_val
+
+        # Bottom margin scan bar
+        cut_b = 0
+        for offset in range(max_bot):
+            y = h - 1 - offset
+            if np.mean(gray[y, :] < 115) > 0.58:
+                cut_b = offset + 1
+            elif cut_b > 0 and np.mean(gray[y, :] < 150) > 0.45:
+                cut_b = offset + 1
+            else:
+                if cut_b > 0:
+                    break
+        if cut_b > 0:
+            out[max(0, h - cut_b - 2):, :] = white_val
+
+        # Left margin scan bar
+        cut_l = 0
+        for x in range(max_left):
+            if np.mean(gray[:, x] < 115) > 0.58:
+                cut_l = x + 1
+            elif cut_l > 0 and np.mean(gray[:, x] < 150) > 0.45:
+                cut_l = x + 1
+            else:
+                if cut_l > 0:
+                    break
+        if cut_l > 0:
+            out[:, :min(w, cut_l + 2)] = white_val
+
+        # Right margin scan bar
+        cut_r = 0
+        for offset in range(max_right):
+            x = w - 1 - offset
+            if np.mean(gray[:, x] < 115) > 0.58:
+                cut_r = offset + 1
+            elif cut_r > 0 and np.mean(gray[:, x] < 150) > 0.45:
+                cut_r = offset + 1
+            else:
+                if cut_r > 0:
+                    break
+        if cut_r > 0:
+            out[:, max(0, w - cut_r - 2):] = white_val
+
+        return out
+
+    @classmethod
+    def remove_color_stamps_and_watermarks(cls, cv_img: np.ndarray) -> np.ndarray:
+        """
+        Khử con dấu đỏ trường học ("ĐỀ CHÍNH THỨC") đè lên chữ toán học, nhưng CẨN TRỌNG
+        giữ lại các đường đồ thị/hình vẽ màu xanh dương hoặc xanh lá!
+        Chỉ lọc dải màu ĐỎ / HỒNG ĐỎ của mực dấu (Hue 0..14 hoặc 165..180 trong OpenCV HSV)
+        có độ sáng trung bình-cao (V > 85) để không ăn lẹm vào nét chữ đen (V <= 85) nằm bên dưới dấu.
+        """
+        if len(cv_img.shape) != 3:
+            return cv_img
+
+        hsv = cv2.cvtColor(cv_img, cv2.COLOR_BGR2HSV)
+        h_ch, s_ch, v_ch = cv2.split(hsv)
+
+        # Chỉ bắt dải màu Đỏ / Cam-Đỏ / Hồng-Đỏ của con dấu mộc đỏ (tránh xóa nhầm đồ thị màu xanh!)
+        is_red_hue = (h_ch <= 14) | (h_ch >= 165)
+        is_saturated = s_ch >= 65
+        is_not_black_ink = v_ch > 85
+
+        red_stamp_mask = is_red_hue & is_saturated & is_not_black_ink
+        if not np.any(red_stamp_mask):
+            return cv_img
+
+        out = cv_img.copy()
+        # Thay vùng mực dấu đỏ bằng nền giấy sáng tự nhiên
+        out[red_stamp_mask] = (252, 252, 252)
+        return out
+
+    @classmethod
     def whiten_background(cls, cv_img: np.ndarray) -> np.ndarray:
         """
         Removes shadows, paper yellowing, gutter/spine gradients and uneven illumination.
-        Preserves thin math symbols, geometry lines, dotted lines, and colored diagrams.
+        Combines gentle CLAHE + Illumination Division + Soft LUT so faint pencil diagrams,
+        thin fraction bars, and square-root radicals stay unbroken.
         """
         is_color = (len(cv_img.shape) == 3)
         if is_color:
@@ -61,30 +167,47 @@ class ImagePreprocessor:
         bg = np.maximum(bg, 1)
         diff = cv2.divide(gray, bg, scale=255.0)
 
+        # Gentle CLAHE helps recover faint photocopy fractions & superscripts before background clipping
+        clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8))
+        diff = clahe.apply(diff)
+
         # Dynamic range stretch
         norm = cv2.normalize(diff, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX)
 
-        # Level curves: paper background (>225) -> pure white 255, deep text (<35) -> 0
+        # Soft LUT curve: paper background (>=230) -> pure white 255, deep text (<=38) -> 0
+        # Preserves mid-gray faint pencil / thin lines (40..229) cleanly
         lut = np.zeros(256, dtype=np.uint8)
         for i in range(256):
-            if i >= 225:
+            if i >= 230:
                 lut[i] = 255
-            elif i <= 35:
+            elif i <= 38:
                 lut[i] = 0
             else:
-                lut[i] = int(((i - 35) / (225 - 35)) * 255)
+                lut[i] = int(((i - 38) / (230 - 38)) * 255)
 
         enhanced_gray = cv2.LUT(norm, lut)
 
         # Subtle unsharp masking for crisp math & geometry
-        blurred = cv2.GaussianBlur(enhanced_gray, (0, 0), 2.0)
-        sharpened = cv2.addWeighted(enhanced_gray, 1.20, blurred, -0.20, 0)
+        blurred = cv2.GaussianBlur(enhanced_gray, (0, 0), 1.6)
+        sharpened = cv2.addWeighted(enhanced_gray, 1.22, blurred, -0.22, 0)
 
         if is_color:
-            enhanced_lab = cv2.merge([sharpened, a, b])
+            # Lọc giảm độ bão hòa màu ở vùng nền giấy đã được tẩy trắng để không còn vệt ố vàng
+            white_bg_mask = sharpened >= 248
+            a_clean = a.copy()
+            b_clean = b.copy()
+            a_clean[white_bg_mask] = 128
+            b_clean[white_bg_mask] = 128
+            enhanced_lab = cv2.merge([sharpened, a_clean, b_clean])
             return cv2.cvtColor(enhanced_lab, cv2.COLOR_LAB2BGR)
         else:
             return sharpened
+
+    @classmethod
+    def enhance_document_contrast(cls, cv_img: np.ndarray) -> np.ndarray:
+        """Alias tương thích cho pipeline làm sạch nền và tăng độ tương phản tài liệu."""
+        cleaned = cls.trim_scanner_borders(cv_img)
+        return cls.whiten_background(cleaned)
 
     @classmethod
     def estimate_skew_angle(cls, cv_img: np.ndarray) -> float:
@@ -98,7 +221,7 @@ class ImagePreprocessor:
         else:
             gray = cv_img
 
-        h, w = gray.shape[:2]
+        w = gray.shape[1]
         scale = 1000.0 / max(w, 1000)
         if scale < 1.0:
             small_gray = cv2.resize(gray, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
@@ -167,7 +290,6 @@ class ImagePreprocessor:
         cnts_v, _ = cv2.findContours(dil_v, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         long_v = sum(1 for c in cnts_v if cv2.boundingRect(c)[3] > cv2.boundingRect(c)[2] * 2.8 and cv2.boundingRect(c)[3] > 60)
 
-        # Nếu số dòng dọc áp đảo số dòng ngang -> Trang đang bị xoay ngang/dọc (90° hoặc 270°)
         if long_v >= 15 and long_v > long_h * 1.8:
             test_ccw = cv2.rotate(thresh, cv2.ROTATE_90_COUNTERCLOCKWISE)
             th_h, th_w = test_ccw.shape
@@ -176,10 +298,8 @@ class ImagePreprocessor:
             ratio_ccw = left_d / max(1.0, right_d)
 
             if ratio_ccw >= 0.95:
-                # Xoay 90° ngược chiều kim đồng hồ
                 return cv2.rotate(cv_img, cv2.ROTATE_90_COUNTERCLOCKWISE), 270
             else:
-                # Xoay 90° thuận chiều kim đồng hồ
                 return cv2.rotate(cv_img, cv2.ROTATE_90_CLOCKWISE), 90
 
         return cv_img, 0
@@ -196,8 +316,6 @@ class ImagePreprocessor:
 
         h, w = cv_img.shape[:2]
         center = (w // 2, h // 2)
-        # Note: In OpenCV warpAffine, positive angle rotates counter-clockwise.
-        # minAreaRect angle: if tilted by +3.5 deg, rotating by -3.5 deg straightens it.
         M = cv2.getRotationMatrix2D(center, -angle, 1.0)
         rotated = cv2.warpAffine(
             cv_img, M, (w, h),
@@ -213,27 +331,33 @@ class ImagePreprocessor:
         pil_img: Image.Image,
         deskew: bool = True,
         whiten: bool = True,
-        auto_rotate: bool = True
+        auto_rotate: bool = True,
+        remove_stamps: bool = True,
+        trim_borders: bool = True
     ) -> Tuple[Image.Image, float]:
         """
-        Complete enhancement pipeline for a scanned/photographed document page:
-        1. Auto-detect orientation and rotate upright (90°/270°)
-        2. Whiten background and remove gutter shadows
-        3. Detect fine skew angle and deskew straight
-        Returns (enhanced_pil_img, detected_angle)
+        Quy trình làm sạch toàn diện cho một trang PDF Scan / Ảnh chụp đề thi:
+        1. Cắt bỏ viền đen dày ở mép trang photocopy (trim_scanner_borders)
+        2. Phát hiện và dựng thẳng trang bị quét xoay ngang 90°/270°
+        3. Khử con dấu mộc đỏ trường học đè lên công thức (giữ nguyên chữ đen & đồ thị màu khác)
+        4. Tẩy trắng nền giấy ố vàng, khử bóng gáy sách kèm bảo toàn nét mờ (CLAHE)
+        5. Cân chỉnh góc nghiêng nhỏ (sub-degree deskew)
         """
         cv_img = cls.pil_to_cv2(pil_img)
         rot_deg = 0
 
-        # Step 0: Auto-detect and fix 90/270 degree sideways page scans
+        if trim_borders:
+            cv_img = cls.trim_scanner_borders(cv_img)
+
         if auto_rotate:
             cv_img, rot_deg = cls.detect_and_fix_orientation(cv_img)
 
-        # Step 1: Whiten background first so shadows don't interfere with skew detection
+        if remove_stamps:
+            cv_img = cls.remove_color_stamps_and_watermarks(cv_img)
+
         if whiten:
             cv_img = cls.whiten_background(cv_img)
 
-        # Step 2: Detect skew angle on the clean image and rotate straight
         detected_angle = float(rot_deg)
         if deskew:
             cv_img, fine_angle = cls.deskew(cv_img)
@@ -252,15 +376,12 @@ class ImagePreprocessor:
         if w < 300 or h < 300:
             return False, None
 
-        # Work on a standard width (~800px) for consistent and fast analysis (< 10ms)
         scale = 800.0 / float(w)
         sw = 800
         sh = int(h * scale)
         small = cv2.resize(cv_img, (sw, sh), interpolation=cv2.INTER_AREA)
 
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if len(small.shape) == 3 else small
-
-        # Otsu threshold (inverted: text is white, background is black)
         thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
 
         # Ignore top 8% (headers) and bottom 8% (footers)
@@ -269,7 +390,6 @@ class ImagePreprocessor:
         roi_thresh = thresh[y_start:y_end, :]
         roi_h = y_end - y_start
 
-        # Central search region for column divider/gutter: x in [35%, 65%]
         cx_min = int(sw * 0.35)
         cx_max = int(sw * 0.65)
 
@@ -285,7 +405,7 @@ class ImagePreprocessor:
             split_x_orig = int(split_x_small / scale)
             return True, split_x_orig
 
-        # 2. Check for vertical whitespace gutter (gap between two columns of text)
+        # 2. Check for vertical whitespace gutter
         word_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3))
         dilated_text = cv2.dilate(roi_thresh, word_kernel, iterations=1)
 
@@ -320,25 +440,17 @@ class ImagePreprocessor:
         split_x: Optional[int] = None,
         overlap_px: int = 10
     ) -> Tuple[Image.Image, Image.Image, int]:
-        """
-        Splits a two-column document page into Left and Right column images.
-        Includes a subtle overlap to ensure no characters on the boundary are truncated.
-        Returns: (left_pil, right_pil, actual_split_x)
-        """
         w, h = pil_img.size
         if split_x is None:
             cv_img = cls.pil_to_cv2(pil_img)
             is_2col, detected_split_x = cls.detect_two_column_layout(cv_img)
             split_x = detected_split_x if (is_2col and detected_split_x) else (w // 2)
 
-        # Ensure split_x is within reasonable bounds [30%, 70%]
         split_x = max(int(w * 0.30), min(int(w * 0.70), split_x))
 
-        # Crop Left column: 0 to split_x + overlap
         left_box = (0, 0, min(w, split_x + overlap_px), h)
         left_img = pil_img.crop(left_box)
 
-        # Crop Right column: split_x - overlap to w
         right_box = (max(0, split_x - overlap_px), 0, w, h)
         right_img = pil_img.crop(right_box)
 
@@ -346,16 +458,11 @@ class ImagePreprocessor:
 
     @staticmethod
     def order_points(pts: np.ndarray) -> np.ndarray:
-        """
-        Orders coordinates: [top-left, top-right, bottom-right, bottom-left].
-        """
         rect = np.zeros((4, 2), dtype="float32")
-        # top-left has smallest sum, bottom-right has largest sum
         s = pts.sum(axis=1)
         rect[0] = pts[np.argmin(s)]
         rect[2] = pts[np.argmax(s)]
 
-        # top-right has smallest diff (y - x), bottom-left has largest diff
         diff = np.diff(pts, axis=1)
         rect[1] = pts[np.argmin(diff)]
         rect[3] = pts[np.argmax(diff)]
@@ -363,23 +470,17 @@ class ImagePreprocessor:
 
     @classmethod
     def four_point_transform(cls, image: np.ndarray, pts: np.ndarray) -> np.ndarray:
-        """
-        Performs 4-point bird's-eye perspective transform to unwarp tilted/skewed photo into a flat rectangle.
-        """
         rect = cls.order_points(pts)
         (tl, tr, br, bl) = rect
 
-        # Width of new image = max(dist(br, bl), dist(tr, tl))
         width_a = np.sqrt(((br[0] - bl[0]) ** 2) + ((br[1] - bl[1]) ** 2))
         width_b = np.sqrt(((tr[0] - tl[0]) ** 2) + ((tr[1] - tl[1]) ** 2))
         max_width = max(int(width_a), int(width_b))
 
-        # Height of new image = max(dist(tr, br), dist(tl, bl))
         height_a = np.sqrt(((tr[0] - br[0]) ** 2) + ((tr[1] - br[1]) ** 2))
         height_b = np.sqrt(((tl[0] - bl[0]) ** 2) + ((tl[1] - bl[1]) ** 2))
         max_height = max(int(height_a), int(height_b))
 
-        # Construct destination points
         dst = np.array([
             [0, 0],
             [max_width - 1, 0],
@@ -387,20 +488,13 @@ class ImagePreprocessor:
             [0, max_height - 1]
         ], dtype="float32")
 
-        # Compute transform matrix and warp
         M = cv2.getPerspectiveTransform(rect, dst)
         warped = cv2.warpPerspective(image, M, (max_width, max_height), flags=cv2.INTER_LINEAR)
         return warped
 
     @classmethod
     def detect_and_dewarp_page(cls, cv_img: np.ndarray) -> Tuple[bool, np.ndarray]:
-        """
-        Detects if an image is a photographed document on a desk/background with perspective tilt.
-        If a prominent quadrilateral document page is found, warps it flat into 90° rectangular view.
-        Returns (was_dewarped, result_img).
-        """
         h, w = cv_img.shape[:2]
-        # Downscale for fast contour detection
         target_h = 800
         scale = target_h / float(h)
         if scale < 1.0:
@@ -421,7 +515,6 @@ class ImagePreprocessor:
         total_area = small.shape[0] * small.shape[1]
         for c in contours:
             area = cv2.contourArea(c)
-            # Must occupy at least 35% of photo and at most 96%
             if area < total_area * 0.35 or area > total_area * 0.98:
                 continue
 
@@ -429,7 +522,6 @@ class ImagePreprocessor:
             approx = cv2.approxPolyDP(c, 0.025 * peri, True)
 
             if len(approx) == 4:
-                # Valid quadrilateral detected!
                 pts = approx.reshape(4, 2) / scale
                 warped = cls.four_point_transform(cv_img, pts)
                 wh, ww = warped.shape[:2]
@@ -440,15 +532,9 @@ class ImagePreprocessor:
 
     @classmethod
     def dewarp_pil_photo(cls, pil_img: Image.Image) -> Image.Image:
-        """
-        Takes a PIL Image (e.g. from mobile camera), detects and flattens perspective if needed.
-        """
         cv_img = cls.pil_to_cv2(pil_img)
         was_dewarped, result_cv = cls.detect_and_dewarp_page(cv_img)
         if was_dewarped:
-            # Also apply background whitening and border clean
+            result_cv = cls.trim_scanner_borders(result_cv)
             result_cv = cls.whiten_background(result_cv)
         return cls.cv2_to_pil(result_cv)
-
-
-

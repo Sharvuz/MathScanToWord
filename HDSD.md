@@ -1,54 +1,47 @@
-# CÔNG CỤ CHUYỂN PDF/ẢNH SÁCH TOÁN SCAN SANG WORD MATHTYPE (GEMINI AI)
+# HƯỚNG DẪN SỬ DỤNG NHANH — MATHSCANTOWORD DESKTOP
 
-Công cụ desktop chuyên dụng chuyển đổi sách toán scan lớn (đến gần 400 trang) sang Microsoft Word với công thức toán chuẩn MathType (Toggle TeX `Alt + \`), tự động nhận diện và cắt hình học, đồ thị hàm số, và tích hợp cơ chế xoay tua Multi-API Keys của Google Gemini.
-
----
-
-## 🌟 CÁC TÍNH NĂNG NỔI BẬT
-
-1. **Xoay tua Multi-API Keys (Multi-Key Rotation)**:
-   - Hỗ trợ lưu danh sách nhiều Google Gemini API Key.
-   - Tự động chuyển đổi sang key tiếp theo khi chạm hạn mức (Error 429) hoặc khi một request phản hồi chậm quá 15 giây.
-2. **Xử lý tài liệu scan lớn (~400 trang) & Chống tràn RAM**:
-   - Tích hợp công cụ **Chia nhỏ PDF**: Cắt file 400 trang thành từng phần 30 trang hoặc 50 trang theo tùy chọn.
-   - Hỗ trợ chọn dải trang linh hoạt (ví dụ: `1-30, 45, 50-70`).
-   - Xử lý cuốn chiếu từng trang và lưu bộ nhớ đệm (Cache/Checkpoint). Nếu mất điện hoặc dừng giữa chừng, mở lại sẽ tiếp tục từ trang dở dang mà không mất kết quả cũ.
-3. **Nhận diện và Tự động vẽ lại hình học bằng AI (AI Geometry Artist & Detection)**:
-   - Gemini Vision tự động trả về tọa độ Bounding Box của hình học, đồ thị và chèn thẻ vị trí `[HINH_X]` vào văn bản hoặc ô bảng đáp án.
-   - **Tự động AI vẽ lại hình học (AI Geometry Artist)**: Với các bài toán hình học (tam giác, tứ giác, đường tròn, hình chóp...), AI tự động phân tích đề bài và sinh mã vector vẽ lại hình trực diện, phẳng 2D, nét xanh navy `#1A237E`, đỉnh chấm đỏ `#D32F2F`, góc vuông xám nhạt `#CCCCCC`, nhãn toán nghiêng, nền trắng tinh khiết 300 DPI y hệt vẽ bằng GeoGebra/phần mềm chuyên dụng.
-   - Cửa sổ **"Xem lại & chỉnh hình ảnh"**: Có thêm nút **`✨ AI vẽ lại hình`** và nút chuyển đổi qua lại giữa `[Ảnh crop gốc]` và `[✨ Hình AI vẽ lại]`.
-4. **Chuẩn hóa công thức Toán chuẩn 100% MathType & Word Equation**:
-   - Tự động bọc `\text{...}` cho các từ tiếng Việt và đơn vị trong công thức (ví dụ: `$S_{\text{tam giác}}$`, `$\text{ƯCLN}(a;b)$`, `$V = 15\text{ cm}^3$`).
-   - Chuẩn hóa dấu phẩy thập phân `{,}` (tránh bị cách chữ).
-   - Tương thích 100% với phím tắt **`Alt + \`** (Toggle TeX) của MathType trong Microsoft Word.
-   - Nút **`📋 Sao chép mã TeX`**: 1-click copy toàn bộ mã để dán ngay vào Word và bấm `Alt + \` tức thì.
-   - Chuẩn hóa Bảng Hướng dẫn chấm (`Câu | Đáp án | Điểm`), nhúng thẳng hình vẽ vào bên trong ô đáp án.
-5. **Cửa sổ Gemini Log Viewer thời gian thực**:
-   - Bảng nhật ký giao diện tối hiển thị rõ từng giây xử lý của từng trang và trạng thái đảo key.
+Công cụ chuyên dụng chuyển đổi **PDF Scan / Ảnh chụp đề thi, sách Toán – KHTN** sang **Microsoft Word (`.docx`)** với công thức chuẩn **Word Equation (OMML) & MathType**, tự động làm sạch vết photocopy, khử dấu mộc đỏ và vẽ lại hình học 300 DPI.
 
 ---
 
-## 🚀 HƯỚNG DẪN KHỞI CHẠY
+## 🚀 1. KHỞI CHẠY LẦN ĐẦU (TRÊN MÁY HIỆN TẠI HOẶC MÁY MỚI)
 
-Bạn chỉ cần **nhấp đúp chuột vào file `run.bat`** trong thư mục `C:\Su\TOOL` để mở ứng dụng!
-
-Hoặc chạy lệnh từ cửa sổ Terminal / PowerShell:
-```powershell
-cd C:\Su\TOOL
-.venv\Scripts\python.exe app.py
-```
+* **Nếu bạn dùng bản mã nguồn (tải từ GitHub)**:
+  - Nhấp đúp chuột vào file **`CHAY_TOOL_GIAO_DIEN.bat`**.
+  - Ở máy mới lần đầu mở, phần mềm sẽ tự động tạo môi trường `.venv` và cài đầy đủ thư viện trong 1–2 phút rồi mở giao diện.
+* **Nếu bạn dùng bản Portable không cần cài Python (`dist\MathScanToWord\`)**:
+  - Giải nén thư mục `MathScanToWord` ra ổ đĩa bất kỳ và nhấp đúp **`MathScanToWord.exe`**.
 
 ---
 
-## 📖 QUY TRÌNH SỬ DỤNG
+## 🔑 2. CÀI ĐẶT & CHUYỂN NHANH DANH SÁCH API KEYS
 
-1. **Bước 1**: Nhấp đúp chuột vào file **`run.bat`** để mở phần mềm.
-2. **Bước 2**: Tại tab **"Cấu hình API & Keys"**, các API key bạn cung cấp đã được lưu sẵn. Bạn có thể thêm key mới bất kỳ lúc nào.
-3. **Bước 3**: 
-   - Nếu file sách scan quá dày (~400 trang): Chuyển sang tab **"Chia nhỏ PDF"** để cắt file thành các phần nhỏ (mỗi phần 30 trang).
-   - Hoặc tại tab chính **"Ảnh, PDF -> WORD"**: Chọn file PDF và nhập dải trang cần làm (ví dụ: `1-30`).
-4. **Bước 4**: Bấm nút **"GỬI YÊU CẦU XỬ LÝ (CHUYỂN SANG WORD)"**. Cửa sổ Log Viewer sẽ mở ra hiển thị tiến trình thời gian thực.
-5. **Bước 5**: Khi xử lý xong:
-   - Bấm **"Xem lại hình đã nhận diện"** để kiểm tra và chỉnh khung hình vẽ nếu cần.
-   - Bấm **"Mở file Word"** để mở văn bản `.docx` đã tạo.
-   - Trong Microsoft Word, chỉ cần bôi đen văn bản và bấm **`Alt + \`** (Toggle TeX) là toàn bộ công thức chuyển thành MathType hoàn hảo!
+1. Mở tab **`⚙ Quản lý API Keys`** (hoặc bấm nút vàng **`🔑 Bc 1: Cấu hình API Keys`** ở góc trên).
+2. Thêm Gemini API Keys theo 1 trong 3 cách:
+   - **Nhập file cấu hình từ máy cũ (Nhanh nhất - 3 giây)**: Bấm **`📥 Nhập Keys từ file (.json)`** và chọn file backup bạn đã xuất từ máy chính.
+   - **Dán hàng loạt nhiều Keys**: Copy nhiều dòng API Key rồi bấm **`📋 Dán nhiều Keys`**.
+   - **Nhập từng Key**: Dán vào ô trống và bấm **`➕ Thêm Key`**.
+3. Bấm **`🩺 Kiểm tra tất cả Keys`** để xác nhận các Key đều báo **`✅ Hợp lệ`**.
+4. Đặt **Số luồng chạy song song (Multi-Workers)** bằng số lượng Key bạn có (ví dụ: 4–6 luồng khi có 6–7 Keys) rồi bấm **`💾 LƯU CẤU HÌNH VÀO FILE`**.
+
+> 💡 **Mẹo khi mang sang máy khác**: Bấm **`📤 Xuất Keys ra file (.json)`** để lưu toàn bộ Key ra 1 file nhỏ mang theo USB/Zalo nạp vào máy mới mà không cần gõ lại.
+
+---
+
+## 📖 3. QUY TRÌNH CHUYỂN PDF SCAN SANG WORD ĐẸP NHẤT
+
+1. **Bước 1 — Chọn tài liệu**:
+   - Kéo thả 1 hoặc **nhiều file PDF / Ảnh** cùng lúc vào khung nét đứt màu xanh tại tab **`📄 Ảnh, PDF -> WORD`**.
+   - Nếu sách scan quá dày (150 – 400 trang), bạn có thể qua tab **`✂ Chia nhỏ PDF`** cắt thành từng phần 30 trang hoặc nhập dải trang cần làm tại ô **`Chọn dải trang`** (ví dụ: `1-15, 20, 25-30`).
+2. **Bước 2 — Chọn chế độ làm sạch & dàn trang**:
+   - Tích chọn **`Tẩy trắng nền, khử bóng đen & xoay thẳng trang 300 DPI`** và **`🧹 Khử con dấu mộc đỏ trường học & cắt viền đen máy photocopy`** khi xử lý đề scan/photocopy.
+   - Tích chọn **`🌿 Fit trang tối ưu tiết kiệm giấy`** nếu muốn đề nén gọn gàng lề 0.7cm, chữ 11pt liên tục; hoặc chọn **`Trang trí Word chuẩn Bộ GD`** nếu muốn chữ Times New Roman 13pt, lề 2cm chuẩn văn bản.
+3. **Bước 3 — Bắt đầu chuyển đổi**:
+   - Bấm nút đỏ **`🚀 GỬI YÊU CẦU XỬ LÝ (CHUYỂN SANG WORD)`**.
+   - Trang nào xong sẽ hiện ngay trên **khung đối chiếu song song** (bên trái là ảnh scan đã làm sạch, bên phải là văn bản & công thức).
+4. **Bước 4 — Rà soát, sửa nhanh & duyệt hình vẽ**:
+   - Nếu 1 trang bất kỳ bị mờ hoặc nhận diện sót: Chọn trang đó bằng nút `◀ / ▶` rồi bấm **`🔄 Quét lại trang này`**.
+   - Nếu muốn sửa nhanh vài chữ/công thức: Sửa trực tiếp ngay tại khung văn bản bên phải rồi bấm **`💾 Lưu sửa chữ & Xuất lại Word`** (tạo lại file Word tức thì trong 1 giây!).
+   - Nếu bài có hình vẽ: Bấm **`🖼 Xem lại & chỉnh hình ảnh`** để kiểm tra, kéo lại khung cắt hoặc chuyển đổi linh hoạt giữa **Ảnh gốc** và **Hình Vector AI vẽ lại**.
+5. **Bước 5 — Mở file Word**:
+   - Bấm **`📄 Mở file Word`** (hoặc **`📂 Mở thư mục kết quả`** -> thư mục `output/`). Toàn bộ công thức đã ở dạng Equation gốc chỉnh sửa được ngay!

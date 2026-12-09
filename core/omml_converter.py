@@ -1,13 +1,22 @@
 import os
 import re
 import logging
-from typing import Optional
+from typing import Optional, List
 from lxml import etree
 import latex2mathml.converter
 
+try:
+    import mathml2omml
+    HAS_MATHML2OMML = True
+except ImportError:
+    mathml2omml = None
+    HAS_MATHML2OMML = False
+
 logger = logging.getLogger("OMMLConverter")
 
+
 class OMMLConverter:
+    _initialized = False
     _transform = None
     _xslt_found = False
     UNIT_NAMES = r'm|cm|dm|mm|km|km/h|km/giờ|km/phút|m/giây|m/phút|g|kg|g/cm|inch|giây|giờ|phút|lần|đồng|đồng/kg|mét|ha|s|h'
@@ -26,40 +35,84 @@ class OMMLConverter:
     }
 
     @classmethod
-    def _init_xslt(cls):
-        if cls._transform is not None:
-            return
-        
-        possible_paths = [
-            r"C:\Program Files\Microsoft Office\Root\Office16\MML2OMML.XSL",
-            r"C:\Program Files (x86)\Microsoft Office\Root\Office16\MML2OMML.XSL",
-            r"C:\Program Files\Microsoft Office\Office16\MML2OMML.XSL",
-            r"C:\Program Files (x86)\Microsoft Office\Office16\MML2OMML.XSL",
-            r"C:\Program Files\Microsoft Office\Root\Office17\MML2OMML.XSL",
-            r"C:\Program Files (x86)\Microsoft Office\Root\Office17\MML2OMML.XSL",
-            r"C:\Program Files\Microsoft Office\Office17\MML2OMML.XSL",
-            r"C:\Program Files (x86)\Microsoft Office\Office17\MML2OMML.XSL",
-            r"C:\Program Files\Microsoft Office\Office15\MML2OMML.XSL",
-            r"C:\Program Files (x86)\Microsoft Office\Office15\MML2OMML.XSL"
+    def _discover_office_xsl_paths(cls) -> List[str]:
+        candidates = []
+        # 1. Tìm động từ Windows Registry (hỗ trợ cài Office ổ D:\, E:\, ClickToRun 365/2021/2024)
+        if os.name == "nt":
+            try:
+                import winreg
+                reg_queries = [
+                    (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Office\ClickToRun\Configuration", "InstallationPath"),
+                    (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Office\ClickToRun\Configuration", "InstallationPath"),
+                    (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Winword.exe", "Path"),
+                ]
+                for root_key, subkey, val_name in reg_queries:
+                    try:
+                        with winreg.OpenKey(root_key, subkey) as key:
+                            val, _ = winreg.QueryValueEx(key, val_name)
+                            if val and isinstance(val, str):
+                                base = val.strip().strip('"')
+                                candidates.extend([
+                                    os.path.join(base, "MML2OMML.XSL"),
+                                    os.path.join(base, "Root", "Office16", "MML2OMML.XSL"),
+                                    os.path.join(base, "Office16", "MML2OMML.XSL"),
+                                    os.path.join(base, "Root", "Office17", "MML2OMML.XSL"),
+                                ])
+                    except OSError:
+                        pass
+            except Exception:
+                pass
+
+        # 2. Các đường dẫn phổ biến qua biến môi trường ProgramFiles
+        prog_dirs = [
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            r"C:\Program Files",
+            r"C:\Program Files (x86)",
+            r"D:\Program Files",
+            r"D:\Program Files (x86)",
         ]
-        
+        rel_office_paths = [
+            r"Microsoft Office\Root\Office16\MML2OMML.XSL",
+            r"Microsoft Office\Office16\MML2OMML.XSL",
+            r"Microsoft Office\Root\Office17\MML2OMML.XSL",
+            r"Microsoft Office\Office17\MML2OMML.XSL",
+            r"Microsoft Office\Office15\MML2OMML.XSL",
+        ]
+        for pd in prog_dirs:
+            if pd:
+                for rel in rel_office_paths:
+                    candidates.append(os.path.join(pd, rel))
+
+        return candidates
+
+    @classmethod
+    def _init_xslt(cls):
+        if cls._initialized:
+            return
+        cls._initialized = True
+
         xslt_path = None
-        for p in possible_paths:
+        for p in cls._discover_office_xsl_paths():
             if os.path.exists(p):
                 xslt_path = p
                 break
-                
+
         if xslt_path:
             try:
                 xslt_doc = etree.parse(xslt_path)
                 cls._transform = etree.XSLT(xslt_doc)
                 cls._xslt_found = True
+                logger.info(f"Đã nạp bộ chuyển đổi Office XSLT tại: {xslt_path}")
+                return
             except Exception as e:
                 logger.warning(f"Lỗi khi nạp XSLT từ {xslt_path}: {e}")
-                cls._xslt_found = False
+
+        cls._xslt_found = False
+        if HAS_MATHML2OMML:
+            logger.info("Máy chưa cài Microsoft Office chuẩn -> Tự động dùng bộ chuyển đổi mathml2omml thuần Python.")
         else:
-            logger.warning("Không tìm thấy tệp MML2OMML.XSL của Microsoft Office trên máy tính.")
-            cls._xslt_found = False
+            logger.warning("Không tìm thấy MML2OMML.XSL và chưa cài mathml2omml.")
 
     @classmethod
     def _enhance_mathml_accents(cls, doc: etree._Element):
@@ -110,13 +163,29 @@ class OMMLConverter:
                         parent.remove(lim_upp)
 
     @classmethod
+    def _convert_mathml_fallback(cls, mathml_str: str) -> Optional[etree._Element]:
+        """Fallback thuần Python chuyển MathML -> OMML khi máy đích không có MS Office."""
+        if not HAS_MATHML2OMML or mathml2omml is None:
+            return None
+        omml_xml = mathml2omml.convert(mathml_str)
+        if not omml_xml:
+            return None
+        if "xmlns:m=" not in omml_xml:
+            omml_xml = omml_xml.replace("<m:oMath>", f'<m:oMath xmlns:m="{cls.OMML_NS}">', 1)
+            omml_xml = omml_xml.replace("<oMath>", f'<oMath xmlns="{cls.OMML_NS}">', 1)
+        root = etree.fromstring(omml_xml.encode("utf-8"))
+        cls._enhance_omml_accents(root)
+        return root
+
+    @classmethod
     def latex_to_omml(cls, latex_str: str) -> Optional[etree._Element]:
         """
         Converts a LaTeX formula string into an OMML XML Element (<m:oMath>).
-        Returns None if conversion fails.
+        Uses Microsoft Office MML2OMML.XSL when available, with automatic pure-Python
+        fallback via mathml2omml so any Windows machine works out-of-the-box.
         """
         cls._init_xslt()
-        if not cls._xslt_found or cls._transform is None:
+        if not cls._xslt_found and not HAS_MATHML2OMML:
             return None
 
         latex_clean = latex_str.strip()
@@ -124,7 +193,6 @@ class OMMLConverter:
             return None
 
         # Pre-clean LaTeX syntax for latex2mathml
-        # 0. Heal broken LaTeX commands / escape artifacts and ext on units
         latex_clean = re.sub(r'\x09ext\b', r'\\text', latex_clean)
         latex_clean = re.sub(r'\\ext\{([^}]+)\}', r'\\text{\1}', latex_clean)
         latex_clean = re.sub(rf'\\ext\s*({cls.UNIT_PATTERN})\b', r'\\text{ \1}', latex_clean)
@@ -133,27 +201,29 @@ class OMMLConverter:
         latex_clean = re.sub(rf'(?<![a-zA-Z\\])ext\s*({cls.UNIT_PATTERN})\b', r'\\text{ \1}', latex_clean)
         latex_clean = re.sub(rf'(\d+(?:\{{,}}\d+)?)\s*\\text\{{\s*({cls.UNIT_PATTERN})\s*\}}', r'\1\\text{ \2}', latex_clean)
 
-        # 0a. Normalize double backslashes before LaTeX commands: \\dfrac -> \dfrac, \\in -> \in
+        # Normalize double backslashes before LaTeX commands: \\dfrac -> \dfrac, \\in -> \in
         latex_clean = re.sub(r'\\{2,}([a-zA-Z]+)', r'\\\1', latex_clean)
-        # 0b. Expand shorthand fractions: \frac12 -> \frac{1}{2}
+        # Expand shorthand fractions: \frac12 -> \frac{1}{2}
         latex_clean = re.sub(r'\\d?frac([0-9a-zA-Z])([0-9a-zA-Z])(?![a-zA-Z])', r'\\frac{\1}{\2}', latex_clean)
-        # 1. replace \dfrac with \frac
+        # replace \dfrac with \frac
         latex_clean = re.sub(r'\\dfrac(?=\{)', r'\\frac', latex_clean)
-        # 2. replace {,} with ,
+        # replace {,} with ,
         latex_clean = latex_clean.replace(r'{,}', ',')
-        # 3. replace \parallel with \Vert or \parallel
+        # replace \parallel with \Vert
         latex_clean = latex_clean.replace(r'\parallel', r'\Vert')
-        # 4. replace common spaces
+        # replace common spaces
         latex_clean = latex_clean.replace(r'\;', ' ').replace(r'\,', ' ').replace(r'\ ', ' ')
 
         try:
             mathml = latex2mathml.converter.convert(latex_clean)
-            mml_doc = etree.fromstring(mathml.encode('utf-8'))
-            cls._enhance_mathml_accents(mml_doc)
-            omml_tree = cls._transform(mml_doc)
-            root = omml_tree.getroot()
-            cls._enhance_omml_accents(root)
-            return root
+            if cls._xslt_found and cls._transform is not None:
+                mml_doc = etree.fromstring(mathml.encode('utf-8'))
+                cls._enhance_mathml_accents(mml_doc)
+                omml_tree = cls._transform(mml_doc)
+                root = omml_tree.getroot()
+                cls._enhance_omml_accents(root)
+                return root
+            return cls._convert_mathml_fallback(mathml)
         except Exception as e:
             logger.debug(f"Không thể chuyển đổi công thức sang OMML ({latex_str}): {e}")
             return None

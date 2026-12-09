@@ -4,9 +4,12 @@ import hashlib
 import re
 from typing import Dict, Any, Optional, List
 
+from core.app_paths import app_path
+
+
 class CacheManager:
-    def __init__(self, base_dir: str = "cache"):
-        self.base_dir = os.path.abspath(base_dir)
+    def __init__(self, base_dir: Optional[str] = None):
+        self.base_dir = os.path.abspath(base_dir) if base_dir else app_path("cache")
         os.makedirs(self.base_dir, exist_ok=True)
 
     def get_document_cache_dir(self, file_path: str) -> str:
@@ -22,6 +25,7 @@ class CacheManager:
         return doc_dir
 
     def save_page_result(self, doc_dir: str, page_num: int, data: Dict[str, Any]):
+        os.makedirs(doc_dir, exist_ok=True)
         page_file = os.path.join(doc_dir, f"page_{page_num:04d}.json")
         with open(page_file, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
@@ -49,6 +53,18 @@ class CacheManager:
             except Exception:
                 return None
         return None
+
+    def clear_page_cache(self, doc_dir: str, page_num: int):
+        """Xóa cache JSON và ảnh render của riêng 1 trang để quét lại trang đó."""
+        if not os.path.exists(doc_dir):
+            return
+        prefix = f"page_{page_num:04d}"
+        for fname in os.listdir(doc_dir):
+            if fname.startswith(prefix):
+                try:
+                    os.remove(os.path.join(doc_dir, fname))
+                except Exception:
+                    pass
 
     def get_completed_pages(self, doc_dir: str) -> List[int]:
         if not os.path.exists(doc_dir):

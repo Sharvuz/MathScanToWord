@@ -1,9 +1,5 @@
 {
-  "api_keys": [
-    "YOUR_GEMINI_API_KEY_1",
-    "YOUR_GEMINI_API_KEY_2",
-    "YOUR_GEMINI_API_KEY_3"
-  ],
+  "api_keys": [],
   "model": "gemini-3.5-flash-lite",
   "slow_threshold_seconds": 30,
   "concurrent_workers": 3,
@@ -12,6 +8,7 @@
     "normalize_gemini": true,
     "toggle_tex": false,
     "enhance_scans": true,
+    "remove_stamps": true,
     "auto_detect_columns": true,
     "export_tex": false,
     "vietnamese_in_math": true,
