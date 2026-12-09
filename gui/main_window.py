@@ -159,7 +159,8 @@ class OCRWorker(QThread):
                                         model=self.figure_model,
                                         description=desc,
                                         context_text=p_text,
-                                        timeout_seconds=90
+                                        timeout_seconds=45,
+                                        preferred_key_idx=worker_idx
                                     )
                                     if rd_res and os.path.exists(rd_res):
                                         f["redraw_path"] = rd_res
@@ -239,9 +240,10 @@ class OCRWorker(QThread):
                         p_text = resp_data.get("markdown", "")
                         raw_figs = resp_data.get("figures", [])
 
-                    # Cắt các hình minh họa được phát hiện
+                    # Cắt các hình minh họa được phát hiện & vẽ lại hình học song song
                     p_figs = []
                     if opts.get("detect_and_insert_images", True):
+                        redraw_jobs = []
                         for f_idx, fig in enumerate(raw_figs, 1):
                             fig_id = fig.get("id", f"HINH_{f_idx}")
                             box = fig.get("box_2d", [0, 0, 1000, 1000])
@@ -253,45 +255,57 @@ class OCRWorker(QThread):
                             if is_blank:
                                 self.log_signal.emit(f"[Trang {p_num}] 🗑 Đã lọc hình rác/trắng [{fig_id}] ({reject_reason})", "warning")
 
-                            orig_path = crop_path
-                            redraw_path = None
-
-                            # Tự động AI vẽ lại hình học chuẩn trực diện nếu được bật
-                            if not is_blank and opts.get("ai_geometry_redraw", True):
-                                desc = fig.get("description", "")
-                                from core.ai_figure_artist import AIGeometryArtist
-                                if AIGeometryArtist.is_likely_geometry(desc, context_text=p_text):
-                                    self.log_signal.emit(f"[Trang {p_num}] ✨ Đang dùng AI vẽ lại hình học [{fig_id}] chuẩn trực diện...", "info")
-                                    target_redraw = os.path.join(doc_dir, f"page_{p_num:04d}_{fig_id}_ai_redraw.png")
-                                    rd_res = AIGeometryArtist.redraw_figure(
-                                        image_path=crop_path,
-                                        output_path=target_redraw,
-                                        api_keys=self.api_keys,
-                                        model=self.figure_model,
-                                        description=desc,
-                                        context_text=p_text,
-                                        timeout_seconds=90
-                                    )
-                                    if rd_res and os.path.exists(rd_res):
-                                        redraw_path = rd_res
-                                        crop_path = rd_res
-                                        self.log_signal.emit(f"[Trang {p_num}] ✅ Đã vẽ lại hình học [{fig_id}] thành công (vector 300 DPI)!", "success")
-
-                            p_figs.append({
+                            fig_item = {
                                 "id": fig_id,
                                 "page_num": p_num,
                                 "page_image_path": page_img_path,
                                 "box_2d": refined_box,
                                 "cropped_path": crop_path,
-                                "original_path": orig_path,
-                                "redraw_path": redraw_path,
+                                "original_path": crop_path,
+                                "redraw_path": None,
                                 "description": fig.get("description", ""),
                                 "context_text": p_text[:400],
                                 "display_num": 0,
                                 "selected": not is_blank,
                                 "is_blank": is_blank,
                                 "reject_reason": reject_reason
-                            })
+                            }
+                            p_figs.append(fig_item)
+
+                            if not is_blank and opts.get("ai_geometry_redraw", True):
+                                desc = fig.get("description", "")
+                                from core.ai_figure_artist import AIGeometryArtist
+                                if AIGeometryArtist.is_likely_geometry(desc, context_text=p_text):
+                                    redraw_jobs.append((f_idx, fig_item, crop_path, desc))
+
+                        if redraw_jobs:
+                            from core.ai_figure_artist import AIGeometryArtist
+
+                            def _redraw_one(job):
+                                f_idx_j, f_item_j, src_path_j, desc_j = job
+                                fig_id_j = f_item_j["id"]
+                                self.log_signal.emit(f"[Trang {p_num}] ✨ Đang dùng AI ({self.figure_model}) vẽ lại hình học [{fig_id_j}]...", "info")
+                                target_redraw = os.path.join(doc_dir, f"page_{p_num:04d}_{fig_id_j}_ai_redraw.png")
+                                rd_res = AIGeometryArtist.redraw_figure(
+                                    image_path=src_path_j,
+                                    output_path=target_redraw,
+                                    api_keys=self.api_keys,
+                                    model=self.figure_model,
+                                    description=desc_j,
+                                    context_text=p_text,
+                                    timeout_seconds=45,
+                                    preferred_key_idx=worker_idx + f_idx_j - 1
+                                )
+                                if rd_res and os.path.exists(rd_res):
+                                    f_item_j["redraw_path"] = rd_res
+                                    f_item_j["cropped_path"] = rd_res
+                                    self.log_signal.emit(f"[Trang {p_num}] ✅ Đã vẽ lại hình học [{fig_id_j}] thành công (vector 300 DPI)!", "success")
+                                else:
+                                    self.log_signal.emit(f"[Trang {p_num}] ℹ️ Giữ nguyên ảnh scan đã làm nét cho [{fig_id_j}].", "info")
+
+                            fig_workers = min(3, len(redraw_jobs), max(1, len(self.api_keys)))
+                            with ThreadPoolExecutor(max_workers=fig_workers) as fig_ex:
+                                list(fig_ex.map(_redraw_one, redraw_jobs))
 
                     # Lưu cache trang
                     self.cache_manager.save_page_result(doc_dir, p_num, {

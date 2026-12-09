@@ -115,11 +115,13 @@ class AIGeometryArtist:
         model: str = "gemini-4-hydrogen",
         description: str = "",
         context_text: str = "",
-        timeout_seconds: int = 90
+        timeout_seconds: int = 45,
+        preferred_key_idx: int = 0
     ) -> Optional[str]:
         """
         Gửi ảnh crop và ngữ cảnh cho Gemini để sinh mã Python (Matplotlib),
         sau đó tự động thực thi sinh file ảnh vector PNG 300 DPI siêu nét.
+        Giới hạn tối đa 2 lần thử mỗi model để tránh kẹt nhiều phút, tự động lùi nhanh sang model dự phòng.
         Trả về output_path nếu thành công, None nếu thất bại.
         """
         if not os.path.exists(image_path) or not api_keys:
@@ -170,7 +172,7 @@ class AIGeometryArtist:
             "CHỈ TRẢ VỀ DUY NHẤT một khối mã Python hoàn chỉnh trong ```python ... ```, không thêm bất kỳ văn bản giải thích nào khác."
         )
 
-        # Xây dựng danh sách model dự phòng (ưu tiên model cao được chọn -> 3-flash-preview -> 3.5-flash-lite)
+        # Xây dựng danh sách model dự phòng (ưu tiên model được chọn -> 3-flash-preview -> 3.5-flash-lite)
         candidate_models = [model]
         for fb in ("gemini-3-flash-preview", "gemini-3.5-flash-lite"):
             if fb not in candidate_models:
@@ -180,10 +182,19 @@ class AIGeometryArtist:
         if not valid_keys:
             return None
 
-        # Thử gọi API theo chuỗi model dự phòng & xoay tua keys
-        for active_model in candidate_models:
-            overload_on_model = 0
-            for key in valid_keys:
+        n_keys = len(valid_keys)
+        start_idx = preferred_key_idx % n_keys
+
+        # Thử gọi API theo chuỗi model dự phòng (tối đa 2 key mỗi model để không bị treo 10 phút)
+        for m_idx, active_model in enumerate(candidate_models):
+            is_thinking = any(t in active_model for t in ("hydrogen", "pro", "neon", "carbon"))
+            per_req_timeout = min(timeout_seconds, 45) if is_thinking else min(timeout_seconds, 25)
+            max_tries_this_model = 1 if (m_idx == 0 and is_thinking and n_keys > 1) else min(2, n_keys)
+            # Cho model đầu tiên thử tối đa 2 key, nhưng nếu timeout/503/429 thì lùi model ngay lập tức
+            max_tries_this_model = min(2, n_keys)
+
+            for attempt in range(max_tries_this_model):
+                key = valid_keys[(start_idx + m_idx * 2 + attempt) % n_keys]
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent"
                 headers = {"Content-Type": "application/json", "X-goog-api-key": key}
                 payload = {
@@ -200,17 +211,14 @@ class AIGeometryArtist:
                 }
 
                 try:
-                    resp = requests.post(url, headers=headers, json=payload, timeout=timeout_seconds)
-                    if resp.status_code in (429, 503):
-                        overload_on_model += 1
-                        time.sleep(1.5)
-                        if overload_on_model >= 2:
-                            logger.warning(f"AI Figure Artist: Model '{active_model}' gặp {resp.status_code} liên tiếp, chuyển sang model dự phòng...")
+                    resp = requests.post(url, headers=headers, json=payload, timeout=per_req_timeout)
+                    if resp.status_code in (404, 429, 503):
+                        logger.warning(f"AI Figure Artist: '{active_model}' trả về HTTP {resp.status_code}, chuyển nhanh...")
+                        # 404 hoặc 503 ở model nặng -> nhảy sang model dự phòng luôn thay vì chờ thêm
+                        if resp.status_code == 404 or is_thinking:
                             break
+                        time.sleep(0.8)
                         continue
-                    if resp.status_code == 404:
-                        logger.warning(f"AI Figure Artist: Model '{active_model}' không khả dụng (404), chuyển sang model dự phòng...")
-                        break
                     if resp.status_code != 200:
                         continue
 
@@ -246,6 +254,9 @@ class AIGeometryArtist:
                     if success and cls._is_valid_image(output_path):
                         return output_path
 
+                except requests.exceptions.Timeout:
+                    logger.warning(f"AI Figure Artist: '{active_model}' timeout sau {per_req_timeout}s -> chuyển sang model nhanh hơn...")
+                    break
                 except Exception as e:
                     logger.warning(f"Lỗi khi xử lý response vẽ hình ({active_model}): {e}")
                     continue
