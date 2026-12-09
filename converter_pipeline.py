@@ -198,7 +198,7 @@ class VisionProcessor:
 # 5. BỘ GỌI GEMINI API VỚI EXPONENTIAL BACKOFF & CHUYỂN KEY
 # ==============================================================================
 class GeminiClient:
-    def __init__(self, key_pool: APIKeyPool, model: str = "gemini-3.5-flash-lite"):
+    def __init__(self, key_pool: APIKeyPool, model: str = "gemini-4-hydrogen"):
         self.key_pool = key_pool
         self.model = model
 
@@ -683,7 +683,7 @@ def run_pipeline(
     pdf_path: str,
     output_docx: Optional[str] = None,
     page_range_str: str = "all",
-    model: str = "gemini-3.5-flash-lite",
+    model: str = "gemini-4-hydrogen",
     workers: Optional[int] = None
 ):
     logger.info("=" * 70)
@@ -768,7 +768,7 @@ def run_pipeline(
                         image_path=crop_path,
                         output_path=target_redraw,
                         api_keys=keys_list,
-                        model=getattr(gemini_client, 'model', 'gemini-3.5-flash-lite'),
+                        model=getattr(gemini_client, 'model', 'gemini-4-hydrogen'),
                         description=desc,
                         context_text=markdown_text[:400]
                     )
@@ -833,7 +833,7 @@ if __name__ == "__main__":
     parser.add_argument("pdf_path", type=str, help="Đường dẫn tới file PDF scan sách cần chuyển đổi.")
     parser.add_argument("-o", "--output", type=str, default=None, help="Đường dẫn file Word đầu ra (.docx).")
     parser.add_argument("-p", "--pages", type=str, default="all", help="Dải trang cần xử lý (ví dụ: '1-30', '1-10,15,20-40', 'all').")
-    parser.add_argument("-m", "--model", type=str, default="gemini-3.5-flash-lite", help="Model Gemini (mặc định: gemini-3.5-flash-lite).")
+    parser.add_argument("-m", "--model", type=str, default="gemini-4-hydrogen", help="Model Gemini (mặc định: gemini-4-hydrogen).")
     parser.add_argument("-w", "--workers", type=int, default=3, help="Số luồng chạy song song (mặc định: 3).")
 
     args = parser.parse_args()

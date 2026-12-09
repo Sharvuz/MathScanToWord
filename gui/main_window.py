@@ -71,7 +71,8 @@ class OCRWorker(QThread):
         self.pages_to_process = pages_to_process
         self.config = config
         self.api_keys = config.get("api_keys", [])
-        self.model = config.get("model", "gemini-3.5-flash-lite")
+        self.model = config.get("model", "gemini-4-hydrogen")
+        self.figure_model = config.get("figure_model") or self.model
         self.cache_manager = cache_manager
         self.is_running = True
 
@@ -82,8 +83,8 @@ class OCRWorker(QThread):
         try:
             doc_dir = self.cache_manager.get_document_cache_dir(self.file_path)
             api_keys = self.config.get("api_keys", [])
-            model = self.config.get("model", "gemini-3.5-flash-lite")
-            threshold = float(self.config.get("slow_threshold_seconds", 30.0))
+            model = self.config.get("model", "gemini-4-hydrogen")
+            threshold = float(self.config.get("slow_threshold_seconds", 45.0))
             opts = self.config.get("options", {})
             
             configured_workers = int(self.config.get("concurrent_workers", len(api_keys) or 3))
@@ -155,10 +156,10 @@ class OCRWorker(QThread):
                                         image_path=f.get("original_path") or f.get("cropped_path"),
                                         output_path=cand_redraw,
                                         api_keys=self.api_keys,
-                                        model=self.model,
+                                        model=self.figure_model,
                                         description=desc,
                                         context_text=p_text,
-                                        timeout_seconds=30
+                                        timeout_seconds=60
                                     )
                                     if rd_res and os.path.exists(rd_res):
                                         f["redraw_path"] = rd_res
@@ -266,10 +267,10 @@ class OCRWorker(QThread):
                                         image_path=crop_path,
                                         output_path=target_redraw,
                                         api_keys=self.api_keys,
-                                        model=self.model,
+                                        model=self.figure_model,
                                         description=desc,
                                         context_text=p_text,
-                                        timeout_seconds=30
+                                        timeout_seconds=60
                                     )
                                     if rd_res and os.path.exists(rd_res):
                                         redraw_path = rd_res
@@ -1186,34 +1187,57 @@ class MainWindow(QMainWindow):
         layout.addWidget(key_group)
 
         # Model & threshold & Multi-Workers
-        model_group = QGroupBox("Cấu hình Tăng tốc Xử lý & Model AI")
+        model_group = QGroupBox("Cấu hình Tăng tốc Xử lý & Model AI (Độc lập Đọc Chữ / Vẽ Hình)")
         m_layout = QGridLayout(model_group)
         m_layout.setContentsMargins(15, 15, 15, 15)
         m_layout.setHorizontalSpacing(15)
         m_layout.setVerticalSpacing(10)
 
-        m_layout.addWidget(QLabel("Model Gemini:"), 0, 0)
+        recommended_models = [
+            "gemini-4-hydrogen",
+            "gemini-3-flash-preview",
+            "gemini-3.5-flash-lite",
+            "gemini-4-neon",
+            "gemini-3.1-pro-preview",
+            "gemini-flash-lite-latest",
+        ]
+
+        m_layout.addWidget(QLabel("Model Đọc Chữ & Công Thức (OCR):"), 0, 0)
         self.cb_model = QComboBox()
-        self.cb_model.addItems(["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-flash-latest"])
-        self.cb_model.setCurrentText(self.config.get("model", "gemini-3.5-flash-lite"))
+        self.cb_model.setEditable(True)
+        self.cb_model.addItems(recommended_models)
+        self.cb_model.setCurrentText(self.config.get("model", "gemini-4-hydrogen"))
+        self.cb_model.setToolTip("gemini-4-hydrogen: Chuẩn xác tối đa (mặc định). Đổi sang gemini-3.5-flash-lite nếu cần quét siêu tốc sách 100-400 trang.")
         m_layout.addWidget(self.cb_model, 0, 1)
 
         m_layout.addWidget(QLabel("Số luồng chạy song song (Multi-Workers):"), 0, 2)
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(1, 10)
         self.spin_workers.setValue(int(self.config.get("concurrent_workers", len(self.config.get("api_keys", [])) or 3)))
-        self.spin_workers.setToolTip("Khuyên dùng: Bằng số API Key bạn có (ví dụ 3 Key = 3 luồng) để tăng tốc độ xử lý gấp 3 lần.")
+        self.spin_workers.setToolTip("Khuyên dùng: Bằng số API Key bạn có (ví dụ 4-6 luồng với 7 Keys) để tăng tốc độ xử lý.")
         m_layout.addWidget(self.spin_workers, 0, 3)
 
-        m_layout.addWidget(QLabel("Ngưỡng trễ đổi Key (giây):"), 1, 0)
-        self.spin_threshold = QSpinBox()
-        self.spin_threshold.setRange(5, 60)
-        self.spin_threshold.setValue(int(self.config.get("slow_threshold_seconds", 30)))
-        m_layout.addWidget(self.spin_threshold, 1, 1)
+        m_layout.addWidget(QLabel("Model Vẽ Lại Hình Học (AI Artist):"), 1, 0)
+        self.cb_figure_model = QComboBox()
+        self.cb_figure_model.setEditable(True)
+        self.cb_figure_model.addItems(recommended_models)
+        self.cb_figure_model.setCurrentText(self.config.get("figure_model") or self.config.get("model", "gemini-4-hydrogen"))
+        self.cb_figure_model.setToolTip("Model chuyên vẽ lại hình 2D/3D/đồ thị Vector 300 DPI. Tự động dự phòng sang gemini-3-flash-preview nếu model chính bận.")
+        m_layout.addWidget(self.cb_figure_model, 1, 1)
 
-        lbl_hint = QLabel("⚡ <i>Mẹo tăng tốc: Chạy 3 luồng song song trên 3 API Key giúp xử lý 4 trang sách trong ~10-15 giây thay vì 45 giây!</i>")
+        m_layout.addWidget(QLabel("Ngưỡng trễ đổi Key (giây):"), 1, 2)
+        self.spin_threshold = QSpinBox()
+        self.spin_threshold.setRange(10, 90)
+        self.spin_threshold.setValue(int(self.config.get("slow_threshold_seconds", 45)))
+        m_layout.addWidget(self.spin_threshold, 1, 3)
+
+        lbl_hint = QLabel(
+            "✨ <i>Mặc định: <b>gemini-4-hydrogen</b> đảm nhiệm cả Đọc Chữ &amp; Vẽ Hình (tự động dự phòng sang 3-flash-preview / 3.5-flash-lite nếu server 503). "
+            "Khi cần làm sách rất dày 100+ trang, chỉ cần đổi ô OCR sang <b>gemini-3.5-flash-lite</b>!</i>"
+        )
+        lbl_hint.setWordWrap(True)
         lbl_hint.setStyleSheet("color: #0078d4; font-size: 11px;")
-        m_layout.addWidget(lbl_hint, 1, 2, 1, 2)
+        m_layout.addWidget(lbl_hint, 2, 0, 1, 4)
 
         layout.addWidget(model_group)
 
@@ -1410,7 +1434,8 @@ class MainWindow(QMainWindow):
             return
         payload = {
             "api_keys": keys,
-            "model": self.cb_model.currentText(),
+            "model": self.cb_model.currentText().strip(),
+            "figure_model": self.cb_figure_model.currentText().strip(),
             "concurrent_workers": self.spin_workers.value(),
             "slow_threshold_seconds": self.spin_threshold.value()
         }
@@ -1433,6 +1458,8 @@ class MainWindow(QMainWindow):
                         added += self._parse_and_append_keys(str(k))
                     if data.get("model"):
                         self.cb_model.setCurrentText(str(data["model"]))
+                    if data.get("figure_model"):
+                        self.cb_figure_model.setCurrentText(str(data["figure_model"]))
                     if data.get("concurrent_workers"):
                         self.spin_workers.setValue(int(data["concurrent_workers"]))
                 elif isinstance(data, list):
@@ -1467,7 +1494,8 @@ class MainWindow(QMainWindow):
     def _save_config_from_ui(self):
         keys = [self.list_keys.item(i).text().strip() for i in range(self.list_keys.count()) if is_valid_api_key_format(self.list_keys.item(i).text())]
         self.config["api_keys"] = keys
-        self.config["model"] = self.cb_model.currentText()
+        self.config["model"] = self.cb_model.currentText().strip() or "gemini-4-hydrogen"
+        self.config["figure_model"] = self.cb_figure_model.currentText().strip() or self.config["model"]
         self.config["slow_threshold_seconds"] = self.spin_threshold.value()
         self.config["concurrent_workers"] = self.spin_workers.value()
         self.config["options"] = self._collect_ui_options()
@@ -1494,7 +1522,8 @@ class MainWindow(QMainWindow):
             return
 
         # Update options in config
-        self.config["model"] = self.cb_model.currentText()
+        self.config["model"] = self.cb_model.currentText().strip() or "gemini-4-hydrogen"
+        self.config["figure_model"] = self.cb_figure_model.currentText().strip() or self.config["model"]
         self.config["slow_threshold_seconds"] = self.spin_threshold.value()
         self.config["concurrent_workers"] = self.spin_workers.value()
         self.config["options"] = self._collect_ui_options()
@@ -1947,7 +1976,7 @@ class MainWindow(QMainWindow):
             file_path=file_path,
             cache_manager=self.cache_manager,
             api_keys=self.config.get("api_keys", []),
-            model=self.config.get("model", "gemini-3.5-flash-lite")
+            model=self.config.get("figure_model") or self.config.get("model", "gemini-4-hydrogen")
         )
         if dlg.exec() == ReviewDialog.DialogCode.Accepted:
             # User accepted review/adjustments, re-generate Word with selected/updated figures

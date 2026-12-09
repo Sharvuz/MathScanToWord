@@ -88,12 +88,30 @@ RESPONSE_SCHEMA = {
 }
 
 
+MODEL_FALLBACK_CHAIN = [
+    "gemini-4-hydrogen",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+]
+
+
+def _extract_non_thought_text(parts: List[Dict[str, Any]]) -> str:
+    """Trích xuất văn bản trả lời chính thức từ phản hồi của Thinking Model (bỏ qua phần thought nháp)."""
+    if not parts:
+        return ""
+    answer_chunks = [p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
+    if answer_chunks:
+        return "".join(answer_chunks)
+    return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text"))
+
+
 class GeminiEngine:
     def __init__(
         self,
         api_keys: List[str],
-        model: str = "gemini-3.5-flash-lite",
-        slow_threshold_seconds: float = 15.0,
+        model: str = "gemini-4-hydrogen",
+        slow_threshold_seconds: float = 45.0,
         log_callback: Optional[Callable[[str, str], None]] = None
     ):
         self.api_keys = [k.strip() for k in api_keys if is_valid_api_key_format(k)]
@@ -105,7 +123,16 @@ class GeminiEngine:
         self._schema_supported = True
 
     @staticmethod
-    def test_api_key(api_key: str, model: str = "gemini-3.5-flash-lite", timeout: float = 10.0) -> Tuple[bool, str]:
+    def _next_fallback_model(current_model: str) -> Optional[str]:
+        if current_model in MODEL_FALLBACK_CHAIN:
+            idx = MODEL_FALLBACK_CHAIN.index(current_model)
+            if idx + 1 < len(MODEL_FALLBACK_CHAIN):
+                return MODEL_FALLBACK_CHAIN[idx + 1]
+            return None
+        return "gemini-3-flash-preview"
+
+    @staticmethod
+    def test_api_key(api_key: str, model: str = "gemini-4-hydrogen", timeout: float = 20.0) -> Tuple[bool, str]:
         """Kiểm tra nhanh một API key có hoạt động hợp lệ hay không."""
         key = (api_key or "").strip()
         if not is_valid_api_key_format(key):
@@ -114,7 +141,7 @@ class GeminiEngine:
         headers = {"Content-Type": "application/json", "X-goog-api-key": key}
         payload = {
             "contents": [{"parts": [{"text": "OK"}]}],
-            "generationConfig": {"maxOutputTokens": 5, "temperature": 0.0}
+            "generationConfig": {"maxOutputTokens": 64, "temperature": 0.0}
         }
         try:
             t0 = time.time()
@@ -123,7 +150,9 @@ class GeminiEngine:
             if resp.status_code == 200:
                 return True, f"Hợp lệ ({ms}ms)"
             if resp.status_code == 429:
-                return True, f"Hợp lệ - Đang chạm hạn mức tạm thời 429 ({ms}ms)"
+                return True, f"Hợp lệ - Chạm hạn mức tạm thời 429 ({ms}ms)"
+            if resp.status_code == 503:
+                return True, f"Hợp lệ - Server model đang bận 503 ({ms}ms)"
             err_msg = resp.text[:100].replace("\n", " ")
             return False, f"HTTP {resp.status_code}: {err_msg}"
         except Exception as e:
@@ -187,13 +216,15 @@ class GeminiEngine:
 
         img_base64 = self._encode_image_for_vision(image)
 
-        max_attempts = max(6, len(self.api_keys) * 3)
+        max_attempts = max(8, len(self.api_keys) * 3)
         attempt = 0
         with self._lock:
             default_key_idx = self.current_key_idx
         local_key_idx = (preferred_key_idx if preferred_key_idx is not None else default_key_idx) % len(self.api_keys)
         use_anti_recitation = False
         recitation_count = 0
+        active_model = self.model
+        model_overload_hits = 0
 
         while attempt < max_attempts:
             attempt += 1
@@ -202,12 +233,12 @@ class GeminiEngine:
 
             mode_str = " (Chống Recitation)" if use_anti_recitation else ""
             self.log(
-                f"[Trang {page_num}] Đang xử lý bằng API {key_num} với model {self.model}{mode_str}...",
+                f"[Trang {page_num}] Đang xử lý bằng API {key_num} với model {active_model}{mode_str}...",
                 "info"
             )
             start_time = time.time()
 
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent"
             headers = {
                 "Content-Type": "application/json",
                 "X-goog-api-key": key
@@ -229,7 +260,7 @@ class GeminiEngine:
             gen_config: Dict[str, Any] = {
                 "responseMimeType": "application/json",
                 "temperature": 0.1,
-                "maxOutputTokens": 8192
+                "maxOutputTokens": 16384
             }
             if self._schema_supported:
                 gen_config["responseSchema"] = RESPONSE_SCHEMA
@@ -255,7 +286,7 @@ class GeminiEngine:
             }
 
             try:
-                response = requests.post(url, headers=headers, json=payload, timeout=55)
+                response = requests.post(url, headers=headers, json=payload, timeout=75)
                 elapsed = time.time() - start_time
 
                 if response.status_code == 200:
@@ -283,7 +314,9 @@ class GeminiEngine:
                         )
                         return self._process_halved_page(image, page_num, local_key_idx, recursion_depth=recursion_depth + 1)
 
-                    if not parts:
+                    raw_text = _extract_non_thought_text(parts)
+
+                    if not raw_text:
                         if finish_reason == "RECITATION":
                             recitation_count += 1
                             self.log(
@@ -314,10 +347,8 @@ class GeminiEngine:
                             time.sleep(2)
                             continue
 
-                    raw_text = parts[0].get("text", "")
-
                     self.log(
-                        f"[Trang {page_num}] Chuyển đổi thành công bằng API {key_num} với model {self.model} ({elapsed:.1f} giây).",
+                        f"[Trang {page_num}] Chuyển đổi thành công bằng API {key_num} với model {active_model} ({elapsed:.1f} giây).",
                         "success"
                     )
 
@@ -326,11 +357,27 @@ class GeminiEngine:
 
                     return self._clean_and_parse_json(raw_text)
 
-                elif response.status_code == 429:
-                    self.log(f"[Trang {page_num}] API {key_num} chạm hạn mức (Error 429: Too Many Requests).", "warning")
+                elif response.status_code in (429, 503):
+                    model_overload_hits += 1
+                    err_label = "chạm hạn mức (429)" if response.status_code == 429 else "máy chủ model đang quá tải (503 High Demand)"
+                    self.log(f"[Trang {page_num}] API {key_num} {err_label} trên '{active_model}'.", "warning")
                     local_key_idx = (local_key_idx + 1) % len(self.api_keys)
-                    wait_time = min(15.0, 3.0 * attempt)
-                    self.log(f"[Trang {page_num}] Chuyển sang API {local_key_idx + 1}, tạm dừng {wait_time:.1f}s để hồi hạn mức...", "info")
+
+                    # Nếu model hiện tại quá tải / hết hạn mức liên tiếp 2 lần -> tự hạ tạm sang model dự phòng cho trang này
+                    if model_overload_hits >= 2:
+                        next_m = self._next_fallback_model(active_model)
+                        if next_m:
+                            self.log(
+                                f"[Trang {page_num}] 🔄 '{active_model}' đang bận/hết quota, tự động chuyển dự phòng sang '{next_m}' cho trang này...",
+                                "warning"
+                            )
+                            active_model = next_m
+                            model_overload_hits = 0
+                            time.sleep(1.5)
+                            continue
+
+                    wait_time = min(10.0, 2.5 * attempt)
+                    self.log(f"[Trang {page_num}] Chuyển sang API {local_key_idx + 1}, tạm dừng {wait_time:.1f}s...", "info")
                     time.sleep(wait_time)
                 elif response.status_code == 400 and self._schema_supported and "responseSchema" in response.text:
                     self.log(f"[Trang {page_num}] Model không hỗ trợ responseSchema, tự động tắt schema và thử lại...", "warning")
@@ -340,15 +387,23 @@ class GeminiEngine:
                     err_text = response.text[:150]
                     self.log(f"[Trang {page_num}] API {key_num} báo lỗi HTTP {response.status_code}: {err_text}", "error")
                     if response.status_code == 404 and ("not found" in err_text.lower() or "no longer available" in err_text.lower()):
-                        fallback_model = "gemini-3.5-flash-lite" if self.model != "gemini-3.5-flash-lite" else "gemini-flash-lite-latest"
-                        self.log(f"[Trang {page_num}] 🔄 Model '{self.model}' không còn khả dụng, tự động chuyển sang '{fallback_model}'...", "warning")
+                        fallback_model = self._next_fallback_model(active_model) or "gemini-3.5-flash-lite"
+                        self.log(f"[Trang {page_num}] 🔄 Model '{active_model}' không còn khả dụng, tự động chuyển sang '{fallback_model}'...", "warning")
+                        active_model = fallback_model
                         self.model = fallback_model
                     local_key_idx = (local_key_idx + 1) % len(self.api_keys)
                     time.sleep(2)
 
             except requests.exceptions.Timeout:
-                self.log(f"[Trang {page_num}] API {key_num} quá thời gian chờ (Timeout sau 55s).", "error")
+                model_overload_hits += 1
+                self.log(f"[Trang {page_num}] API {key_num} quá thời gian chờ trên '{active_model}' (Timeout sau 75s).", "error")
                 local_key_idx = (local_key_idx + 1) % len(self.api_keys)
+                if model_overload_hits >= 2:
+                    next_m = self._next_fallback_model(active_model)
+                    if next_m:
+                        self.log(f"[Trang {page_num}] 🔄 Timeout liên tiếp trên '{active_model}', tự động chuyển sang '{next_m}'...", "warning")
+                        active_model = next_m
+                        model_overload_hits = 0
             except Exception as e:
                 self.log(f"[Trang {page_num}] Lỗi xử lý API {key_num}: {str(e)}", "error")
                 local_key_idx = (local_key_idx + 1) % len(self.api_keys)

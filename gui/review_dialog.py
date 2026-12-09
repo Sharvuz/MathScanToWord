@@ -3,7 +3,7 @@ from typing import List, Dict, Any, Tuple, Optional, Callable
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QScrollArea,
     QWidget, QCheckBox, QFileDialog, QMessageBox, QFrame, QInputDialog,
-    QProgressDialog
+    QProgressDialog, QComboBox
 )
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
@@ -34,7 +34,7 @@ class AIRedrawWorker(QThread):
                 model=self.model,
                 description=self.desc,
                 context_text=self.ctx,
-                timeout_seconds=35
+                timeout_seconds=60
             )
             if new_path and os.path.exists(new_path):
                 self.finished_signal.emit(True, new_path, "")
@@ -232,7 +232,7 @@ class FigureCard(QFrame):
             return
 
         api_keys = getattr(self.parent_dialog, "api_keys", []) or []
-        model = getattr(self.parent_dialog, "model", "gemini-3.5-flash-lite")
+        model = getattr(self.parent_dialog, "model", "gemini-4-hydrogen")
 
         if not api_keys:
             if not silent:
@@ -291,7 +291,7 @@ class FigureCard(QFrame):
                     model=model,
                     description=desc,
                     context_text=ctx,
-                    timeout_seconds=30
+                    timeout_seconds=60
                 )
                 if new_path and os.path.exists(new_path):
                     handle_success(new_path)
@@ -407,7 +407,7 @@ class ReviewDialog(QDialog):
         file_path: Optional[str] = None,
         cache_manager: Optional[Any] = None,
         api_keys: Optional[List[str]] = None,
-        model: str = "gemini-3.5-flash-lite"
+        model: str = "gemini-4-hydrogen"
     ):
         super().__init__(parent)
         self.api_keys = api_keys or []
@@ -455,6 +455,21 @@ class ReviewDialog(QDialog):
         """)
         btn_add_top.clicked.connect(self._add_manual_figure)
         header_h.addWidget(btn_add_top)
+
+        self.cb_figure_model = QComboBox()
+        self.cb_figure_model.setEditable(True)
+        self.cb_figure_model.addItems([
+            "gemini-4-hydrogen",
+            "gemini-3-flash-preview",
+            "gemini-3.5-flash-lite",
+            "gemini-4-neon",
+            "gemini-3.1-pro-preview",
+        ])
+        self.cb_figure_model.setCurrentText(self.model)
+        self.cb_figure_model.setToolTip("Chọn Model AI để vẽ lại hình học (mặc định: gemini-4-hydrogen)")
+        self.cb_figure_model.setStyleSheet("padding: 6px 8px; font-weight: bold; font-size: 12px;")
+        self.cb_figure_model.currentTextChanged.connect(lambda txt: setattr(self, "model", txt.strip() or "gemini-4-hydrogen"))
+        header_h.addWidget(self.cb_figure_model)
 
         btn_redraw_all = QPushButton("✨ AI vẽ lại toàn bộ")
         btn_redraw_all.setToolTip("Tự động dùng AI vẽ lại toàn bộ các hình chưa được vẽ lại thành hình vector nét 300 DPI")

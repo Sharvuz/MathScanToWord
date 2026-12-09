@@ -112,10 +112,10 @@ class AIGeometryArtist:
         image_path: str,
         output_path: str,
         api_keys: List[str],
-        model: str = "gemini-3.5-flash-lite",
+        model: str = "gemini-4-hydrogen",
         description: str = "",
         context_text: str = "",
-        timeout_seconds: int = 35
+        timeout_seconds: int = 60
     ) -> Optional[str]:
         """
         Gửi ảnh crop và ngữ cảnh cho Gemini để sinh mã Python (Matplotlib),
@@ -170,63 +170,85 @@ class AIGeometryArtist:
             "CHỈ TRẢ VỀ DUY NHẤT một khối mã Python hoàn chỉnh trong ```python ... ```, không thêm bất kỳ văn bản giải thích nào khác."
         )
 
-        # Thử gọi API qua danh sách keys
-        for key in api_keys:
-            if not key or not key.strip():
-                continue
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            headers = {"Content-Type": "application/json", "X-goog-api-key": key.strip()}
-            payload = {
-                "contents": [{
-                    "parts": [
-                        {"text": prompt},
-                        {"inlineData": {"mimeType": "image/png", "data": img_b64}}
-                    ]
-                }],
-                "generationConfig": {
-                    "temperature": 0.1
+        # Xây dựng danh sách model dự phòng (ưu tiên model cao được chọn -> 3-flash-preview -> 3.5-flash-lite)
+        candidate_models = [model]
+        for fb in ("gemini-3-flash-preview", "gemini-3.5-flash-lite"):
+            if fb not in candidate_models:
+                candidate_models.append(fb)
+
+        valid_keys = [k.strip() for k in api_keys if k and k.strip()]
+        if not valid_keys:
+            return None
+
+        # Thử gọi API theo chuỗi model dự phòng & xoay tua keys
+        for active_model in candidate_models:
+            overload_on_model = 0
+            for key in valid_keys:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent"
+                headers = {"Content-Type": "application/json", "X-goog-api-key": key}
+                payload = {
+                    "contents": [{
+                        "parts": [
+                            {"text": prompt},
+                            {"inlineData": {"mimeType": "image/png", "data": img_b64}}
+                        ]
+                    }],
+                    "generationConfig": {
+                        "temperature": 0.1,
+                        "maxOutputTokens": 8192
+                    }
                 }
-            }
 
-            try:
-                resp = requests.post(url, headers=headers, json=payload, timeout=timeout_seconds)
-                if resp.status_code in (429, 503):
-                    time.sleep(2.0)
+                try:
                     resp = requests.post(url, headers=headers, json=payload, timeout=timeout_seconds)
-                if resp.status_code != 200:
+                    if resp.status_code in (429, 503):
+                        overload_on_model += 1
+                        time.sleep(1.5)
+                        if overload_on_model >= 2:
+                            logger.warning(f"AI Figure Artist: Model '{active_model}' gặp {resp.status_code} liên tiếp, chuyển sang model dự phòng...")
+                            break
+                        continue
+                    if resp.status_code == 404:
+                        logger.warning(f"AI Figure Artist: Model '{active_model}' không khả dụng (404), chuyển sang model dự phòng...")
+                        break
+                    if resp.status_code != 200:
+                        continue
+
+                    resp_data = resp.json()
+                    candidates = resp_data.get("candidates", [])
+                    if not candidates:
+                        continue
+
+                    # Lọc bỏ phần thought nháp của Thinking Model (gemini-4-hydrogen, gemini-3.1-pro...)
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    non_thought_texts = [p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
+                    text_content = "".join(non_thought_texts) if non_thought_texts else "".join(p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text"))
+
+                    code_match = re.search(r"```python(.*?)```", text_content, re.DOTALL)
+                    python_code = code_match.group(1).strip() if code_match else text_content.strip()
+
+                    if not python_code or "matplotlib" not in python_code:
+                        continue
+
+                    # Thay thế đường dẫn lưu file đích
+                    norm_out_path = os.path.abspath(output_path).replace("\\", "/")
+                    if "TARGET_OUTPUT_PATH" in python_code:
+                        python_code = python_code.replace("TARGET_OUTPUT_PATH", norm_out_path)
+                    else:
+                        python_code = re.sub(
+                            r"plt\.savefig\s*\(\s*['\"][^'\"]+['\"]",
+                            f"plt.savefig('{norm_out_path}'",
+                            python_code
+                        )
+
+                    # Thực thi mã Python an toàn trong tiến trình con
+                    success = cls._execute_render_script(python_code, output_path)
+                    if success and cls._is_valid_image(output_path):
+                        return output_path
+
+                except Exception as e:
+                    logger.warning(f"Lỗi khi xử lý response vẽ hình ({active_model}): {e}")
                     continue
-
-                resp_data = resp.json()
-                candidates = resp_data.get("candidates", [])
-                if not candidates:
-                    continue
-
-                text_content = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-                code_match = re.search(r"```python(.*?)```", text_content, re.DOTALL)
-                python_code = code_match.group(1).strip() if code_match else text_content.strip()
-
-                if not python_code or "matplotlib" not in python_code:
-                    continue
-
-                # Thay thế đường dẫn lưu file đích
-                norm_out_path = os.path.abspath(output_path).replace("\\", "/")
-                if "TARGET_OUTPUT_PATH" in python_code:
-                    python_code = python_code.replace("TARGET_OUTPUT_PATH", norm_out_path)
-                else:
-                    python_code = re.sub(
-                        r"plt\.savefig\s*\(\s*['\"][^'\"]+['\"]",
-                        f"plt.savefig('{norm_out_path}'",
-                        python_code
-                    )
-
-                # Thực thi mã Python an toàn trong tiến trình con
-                success = cls._execute_render_script(python_code, output_path)
-                if success and cls._is_valid_image(output_path):
-                    return output_path
-
-            except Exception as e:
-                logger.warning(f"Lỗi khi xử lý response vẽ hình: {e}")
-                continue
 
         return None
 
