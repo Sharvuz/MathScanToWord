@@ -504,8 +504,9 @@ class OCRWorker(QThread):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Chuyển PDF/Ảnh sang Word MathType & OMML")
-        self.resize(1180, 820)
+        self.setWindowTitle("MathScan Pro — Chuyển đổi PDF & Ảnh Toán học sang Word (OMML / MathType)")
+        self.resize(1220, 840)
+        self.setMinimumSize(1020, 720)
         self.setAcceptDrops(True)
 
         self.cache_manager = CacheManager()
@@ -571,89 +572,101 @@ class MainWindow(QMainWindow):
         except Exception as e:
             print(f"[Warning] Không thể lưu file cấu hình: {e}")
 
+    def _refresh_key_badge(self):
+        if hasattr(self, "btn_api_lib"):
+            n = len(self.config.get("api_keys", []))
+            self.btn_api_lib.setText(f"🔑 API Keys ({n})" if n > 0 else "🔑 Cấu hình API Keys")
+
     def _init_ui(self):
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         main_layout = QVBoxLayout(central_widget)
-        main_layout.setContentsMargins(12, 10, 12, 10)
-        main_layout.setSpacing(8)
+        main_layout.setContentsMargins(14, 12, 14, 12)
+        main_layout.setSpacing(10)
 
-        # Header Banner
-        header = QLabel("CHUYỂN ẢNH / PDF SÁCH TOÁN - KHTN THÀNH WORD CÔNG THỨC MATHTYPE")
-        header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header.setStyleSheet("""
-            background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #005a9e, stop:1 #0078d4);
-            color: white;
-            font-size: 15px;
-            font-weight: bold;
-            padding: 10px;
-            border-radius: 6px;
-        """)
-        main_layout.addWidget(header)
-
-        # Quick action links (Step 1, Step 2, HDSD, Log)
-        links_layout = QHBoxLayout()
-        links_layout.setSpacing(8)
-
-        btn_api_lib = QPushButton("🔑 Bc 1: Cấu hình API Keys")
-        btn_api_lib.setStyleSheet("""
-            QPushButton {
-                background-color: #ffc107;
-                color: #212529;
-                font-weight: bold;
-                padding: 5px 14px;
-                border-radius: 4px;
+        # Unified Executive Top App Bar (Deep Navy Corporate Header)
+        header_bar = QFrame()
+        header_bar.setStyleSheet("""
+            QFrame {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0F172A, stop:0.55 #1E3A8A, stop:1 #1D4ED8);
+                border-radius: 10px;
             }
-            QPushButton:hover { background-color: #e0a800; }
         """)
-        btn_api_lib.clicked.connect(lambda: self.tabs.setCurrentIndex(2))
-        links_layout.addWidget(btn_api_lib)
+        hb_layout = QHBoxLayout(header_bar)
+        hb_layout.setContentsMargins(18, 10, 14, 10)
+        hb_layout.setSpacing(12)
 
-        btn_ai_studio = QPushButton("🌐 Bc 2: Lấy Key Google AI Studio")
-        btn_ai_studio.setStyleSheet("""
-            QPushButton {
-                background-color: #17a2b8;
-                color: white;
-                font-weight: bold;
-                padding: 5px 14px;
-                border-radius: 4px;
-            }
-            QPushButton:hover { background-color: #138496; }
+        # Brand mark + Title
+        logo_badge = QLabel("M")
+        logo_badge.setFixedSize(36, 36)
+        logo_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo_badge.setStyleSheet("""
+            background-color: #38BDF8;
+            color: #0F172A;
+            font-size: 18px;
+            font-weight: 900;
+            border-radius: 8px;
         """)
+        hb_layout.addWidget(logo_badge)
+
+        brand_vbox = QVBoxLayout()
+        brand_vbox.setSpacing(1)
+        brand_vbox.setContentsMargins(0, 0, 0, 0)
+
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        lbl_brand = QLabel("MathScan Pro")
+        lbl_brand.setStyleSheet("color: #FFFFFF; font-size: 16px; font-weight: 800; background: transparent;")
+        title_row.addWidget(lbl_brand)
+
+        lbl_edition = QLabel("ENTERPRISE")
+        lbl_edition.setStyleSheet("""
+            background-color: rgba(56, 189, 248, 0.22);
+            color: #7DD3FC;
+            border: 1px solid rgba(125, 211, 252, 0.35);
+            border-radius: 4px;
+            padding: 1px 6px;
+            font-size: 10px;
+            font-weight: 700;
+        """)
+        title_row.addWidget(lbl_edition)
+        title_row.addStretch()
+        brand_vbox.addLayout(title_row)
+
+        lbl_sub = QLabel("Chuyển đổi PDF & Ảnh Toán học — KHTN sang Word (OMML / MathType)")
+        lbl_sub.setStyleSheet("color: #CBD5E1; font-size: 11.5px; font-weight: 500; background: transparent;")
+        brand_vbox.addWidget(lbl_sub)
+        hb_layout.addLayout(brand_vbox)
+
+        hb_layout.addStretch()
+
+        # Harmonized Top-Bar Utility Buttons
+        self.btn_api_lib = QPushButton("🔑 API Keys")
+        self.btn_api_lib.setProperty("variant", "topbarAccent")
+        self.btn_api_lib.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_api_lib.clicked.connect(lambda: self.tabs.setCurrentIndex(2))
+        hb_layout.addWidget(self.btn_api_lib)
+        self._refresh_key_badge()
+
+        btn_ai_studio = QPushButton("🌐 Lấy API Key")
+        btn_ai_studio.setProperty("variant", "topbar")
+        btn_ai_studio.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_ai_studio.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://aistudio.google.com/app/apikey")))
-        links_layout.addWidget(btn_ai_studio)
+        hb_layout.addWidget(btn_ai_studio)
 
-        btn_guide = QPushButton("📖 Hướng dẫn sử dụng")
-        btn_guide.setStyleSheet("""
-            QPushButton {
-                background-color: #28a745;
-                color: white;
-                font-weight: bold;
-                padding: 5px 14px;
-                border-radius: 4px;
-            }
-            QPushButton:hover { background-color: #218838; }
-        """)
+        btn_guide = QPushButton("📖 Hướng dẫn")
+        btn_guide.setProperty("variant", "topbar")
+        btn_guide.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_guide.clicked.connect(self._open_guide_dialog)
-        links_layout.addWidget(btn_guide)
+        hb_layout.addWidget(btn_guide)
 
-        links_layout.addStretch()
-
-        self.btn_show_log = QPushButton("📜 Nhật ký tiến trình (Log)")
-        self.btn_show_log.setStyleSheet("""
-            QPushButton {
-                background-color: #343a40;
-                color: #38bdf8;
-                font-weight: bold;
-                padding: 5px 16px;
-                border-radius: 4px;
-            }
-            QPushButton:hover { background-color: #23272b; }
-        """)
+        self.btn_show_log = QPushButton("📜 Nhật ký Log")
+        self.btn_show_log.setProperty("variant", "topbar")
+        self.btn_show_log.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_show_log.clicked.connect(self.log_viewer.show)
-        links_layout.addWidget(self.btn_show_log)
+        hb_layout.addWidget(self.btn_show_log)
 
-        main_layout.addLayout(links_layout)
+        main_layout.addWidget(header_bar)
 
         # Main Tabs
         self.tabs = QTabWidget()
@@ -661,9 +674,9 @@ class MainWindow(QMainWindow):
         self.tab_splitter = QWidget()
         self.tab_config = QWidget()
 
-        self.tabs.addTab(self.tab_convert, "📄 Ảnh, PDF -> WORD")
-        self.tabs.addTab(self.tab_splitter, "✂ Chia nhỏ PDF (Sách 400 trang)")
-        self.tabs.addTab(self.tab_config, "⚙ Quản lý API Keys")
+        self.tabs.addTab(self.tab_convert, "📄 Chuyển đổi sang Word")
+        self.tabs.addTab(self.tab_splitter, "✂ Chia nhỏ PDF lớn")
+        self.tabs.addTab(self.tab_config, "⚙ Cấu hình && API Keys")
 
         self._setup_convert_tab()
         self._setup_splitter_tab()
@@ -673,219 +686,201 @@ class MainWindow(QMainWindow):
 
     def _setup_convert_tab(self):
         layout = QVBoxLayout(self.tab_convert)
-        layout.setSpacing(8)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(10)
 
-        # File Selection & Drag-and-drop Card
-        top_group = QGroupBox("1. Chọn tài liệu PDF scan hoặc File Ảnh")
-        top_layout = QVBoxLayout(top_group)
+        # ===== 1. COMPACT DOCUMENT SOURCE CARD =====
+        src_card = QFrame()
+        src_card.setProperty("card", True)
+        src_layout = QVBoxLayout(src_card)
+        src_layout.setContentsMargins(12, 10, 12, 10)
+        src_layout.setSpacing(8)
 
-        # Drag and Drop Banner Box
+        # Dropzone row
         self.drop_banner = QFrame()
-        self.drop_banner.setFrameShape(QFrame.Shape.StyledPanel)
         self.drop_banner.setStyleSheet("""
             QFrame {
-                background-color: #f8fafc;
-                border: 2px dashed #0078d4;
+                background-color: #F8FAFC;
+                border: 1.5px dashed #93C5FD;
                 border-radius: 8px;
-                padding: 10px;
             }
         """)
         banner_layout = QHBoxLayout(self.drop_banner)
-        self.lbl_drop_text = QLabel("📥 KÉO & THẢ FILE PDF HOẶC ẢNH VÀO ĐÂY (hoặc bấm nút Chọn File)")
-        self.lbl_drop_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_drop_text.setStyleSheet("font-size: 13px; font-weight: bold; color: #005a9e;")
-        banner_layout.addWidget(self.lbl_drop_text)
+        banner_layout.setContentsMargins(14, 8, 10, 8)
+        banner_layout.setSpacing(10)
 
-        btn_browse_banner = QPushButton("📂 Chọn File...")
-        btn_browse_banner.setStyleSheet("""
-            QPushButton {
-                background-color: #0078d4;
-                color: white;
-                font-weight: bold;
-                padding: 6px 18px;
-                border-radius: 4px;
-            }
-            QPushButton:hover { background-color: #005a9e; }
-        """)
+        self.lbl_drop_text = QLabel("📥  Kéo thả file PDF hoặc Ảnh vào đây (hỗ trợ chọn nhiều file cùng lúc)")
+        self.lbl_drop_text.setStyleSheet("font-size: 13px; font-weight: 600; color: #1E3A8A; border: none; background: transparent;")
+        banner_layout.addWidget(self.lbl_drop_text, 1)
+
+        btn_browse_banner = QPushButton("📂 Chọn File PDF / Ảnh")
+        btn_browse_banner.setProperty("variant", "primary")
+        btn_browse_banner.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_browse_banner.setStyleSheet("padding: 7px 16px;")
         btn_browse_banner.clicked.connect(self._browse_file)
         banner_layout.addWidget(btn_browse_banner)
-        top_layout.addWidget(self.drop_banner)
+        src_layout.addWidget(self.drop_banner)
 
-        # Path line edit
-        file_h = QHBoxLayout()
-        self.txt_file_path = QLineEdit()
-        self.txt_file_path.setPlaceholderText("Đường dẫn file PDF hoặc Ảnh sẽ hiển thị tại đây...")
-        file_h.addWidget(self.txt_file_path)
-
-        btn_browse = QPushButton("Duyệt...")
-        btn_browse.clicked.connect(self._browse_file)
-        file_h.addWidget(btn_browse)
-        top_layout.addLayout(file_h)
-
-        # Page range selection
+        # Compact path + page range row
         range_h = QHBoxLayout()
-        self.radio_all_pages = QRadioButton("Toàn bộ file (Chưa chọn file)")
+        range_h.setSpacing(12)
+
+        self.radio_all_pages = QRadioButton("Toàn bộ file")
         self.radio_all_pages.setChecked(True)
-        self.radio_custom_pages = QRadioButton("Chọn dải trang:")
+        self.radio_custom_pages = QRadioButton("Chọn trang:")
 
         self.bg_pages = QButtonGroup()
         self.bg_pages.addButton(self.radio_all_pages)
         self.bg_pages.addButton(self.radio_custom_pages)
 
         self.txt_page_range = QLineEdit()
-        self.txt_page_range.setPlaceholderText("Ví dụ: 1-4 hoặc 1-15, 20, 25-40")
+        self.txt_page_range.setPlaceholderText("VD: 1-5, 8, 12-15")
+        self.txt_page_range.setFixedWidth(165)
         self.txt_page_range.setEnabled(False)
         self.radio_custom_pages.toggled.connect(lambda v: self.txt_page_range.setEnabled(v))
 
         range_h.addWidget(self.radio_all_pages)
         range_h.addWidget(self.radio_custom_pages)
         range_h.addWidget(self.txt_page_range)
-        range_h.addStretch()
-        top_layout.addLayout(range_h)
 
-        layout.addWidget(top_group)
+        sep_v = QFrame()
+        sep_v.setFrameShape(QFrame.Shape.VLine)
+        sep_v.setStyleSheet("color: #E2E8F0;")
+        range_h.addWidget(sep_v)
 
-        # Options check boxes (matching ToolMathpix)
-        opts_group = QGroupBox("2. Tùy chọn xử lý MathType & Hình ảnh")
-        opts_layout = QHBoxLayout(opts_group)
+        lbl_path = QLabel("Đường dẫn:")
+        lbl_path.setStyleSheet("color: #64748B; font-size: 12px; font-weight: 600;")
+        range_h.addWidget(lbl_path)
+
+        self.txt_file_path = QLineEdit()
+        self.txt_file_path.setPlaceholderText("Chưa chọn tài liệu...")
+        self.txt_file_path.setStyleSheet("color: #475569; font-size: 12px; background-color: #F8FAFC;")
+        range_h.addWidget(self.txt_file_path, 1)
+
+        src_layout.addLayout(range_h)
+        layout.addWidget(src_card)
+
+        # ===== 2. STREAMLINED OUTPUT OPTIONS CARD (CHỈ GIỮ CÁC TÙY CHỌN THỰC SỰ CẦN THIẾT) =====
+        opts_card = QFrame()
+        opts_card.setProperty("card", True)
+        opts_vbox = QVBoxLayout(opts_card)
+        opts_vbox.setContentsMargins(14, 10, 14, 10)
+        opts_vbox.setSpacing(8)
 
         opts = self.config.get("options", {})
-        col1 = QVBoxLayout()
-        self.chk_create_word = QCheckBox("Tạo file Word (.docx) khi hoàn tất")
-        self.chk_create_word.setChecked(opts.get("create_word", True))
-        self.chk_normalize_gemini = QCheckBox("Chuẩn hóa công thức Toán & MathType")
-        self.chk_normalize_gemini.setChecked(opts.get("normalize_gemini", True))
-        self.chk_toggle_tex = QCheckBox("Tự động mở Toggle TeX khi mở Word")
-        self.chk_toggle_tex.setChecked(opts.get("toggle_tex", False))
-        self.chk_enhance_scans = QCheckBox("Tẩy trắng nền, khử bóng đen & xoay thẳng trang 300 DPI (OpenCV)")
-        self.chk_enhance_scans.setChecked(opts.get("enhance_scans", True))
-        self.chk_remove_stamps = QCheckBox("🧹 Tự động xóa Watermark PDF, dấu mộc đỏ & tách nền bàn ảnh chụp")
-        self.chk_remove_stamps.setChecked(opts.get("remove_stamps", True))
-        self.chk_auto_columns = QCheckBox("Tự động bóc tách trang in 2 cột (Sách scan / Đề thi 2 cột)")
-        self.chk_auto_columns.setChecked(opts.get("auto_detect_columns", True))
-        self.chk_export_tex = QCheckBox("Xuất song song file LaTeX (.tex) cho TeXmaker / Overleaf")
-        self.chk_export_tex.setChecked(opts.get("export_tex", False))
-        col1.addWidget(self.chk_create_word)
-        col1.addWidget(self.chk_normalize_gemini)
-        col1.addWidget(self.chk_toggle_tex)
-        col1.addWidget(self.chk_enhance_scans)
-        col1.addWidget(self.chk_remove_stamps)
-        col1.addWidget(self.chk_auto_columns)
-        col1.addWidget(self.chk_export_tex)
 
-        col2 = QVBoxLayout()
-        self.chk_vietnamese_math = QCheckBox("Chữ Việt trong công thức (\\text{...})")
-        self.chk_vietnamese_math.setChecked(opts.get("vietnamese_in_math", True))
+        # Row 1: Layout preset + Auto-enabled enterprise engine badge
+        opts_row1 = QHBoxLayout()
+        opts_row1.setSpacing(12)
+
+        lbl_layout = QLabel("Bố cục Word:")
+        lbl_layout.setStyleSheet("font-weight: 700; color: #1E293B;")
+        opts_row1.addWidget(lbl_layout)
+
+        self.cb_word_layout = QComboBox()
+        self.cb_word_layout.addItems([
+            "Tiết kiệm giấy (11pt, lề 0.7cm, liên tục)",
+            "Chuẩn Bộ GD (Times New Roman 13pt, lề 2cm)"
+        ])
         saver_opt = opts.get("compact_paper_saver", True)
-        self.chk_compact_paper_saver = QCheckBox("🌿 Fit trang tối ưu tiết kiệm giấy (Lề 0.7cm, 11pt, dòng liên tục như file mẫu)")
-        self.chk_compact_paper_saver.setChecked(saver_opt)
-        self.chk_compact_paper_saver.setToolTip(
-            "Tối ưu hóa bố cục để tiết kiệm giấy in tối đa: Lề siêu hẹp (0.7cm), cỡ chữ 11pt, "
-            "không chèn ngắt trang trắng giữa các trang scan, gom ý a,b lên cùng hàng để vừa vặn trong ít trang nhất giống file Word mẫu."
+        self.cb_word_layout.setCurrentIndex(0 if saver_opt else 1)
+        self.cb_word_layout.setFixedWidth(315)
+        self.cb_word_layout.setToolTip(
+            "Chọn bố cục trang Word đầu ra:\n"
+            "• Tiết kiệm giấy: Lề hẹp 0.7cm, chữ 11pt, không ngắt trang thừa.\n"
+            "• Chuẩn Bộ GD: Times New Roman 13pt, lề chuẩn 2cm."
         )
-        self.chk_decorate_word = QCheckBox("Trang trí Word chuẩn Bộ GD (Times New Roman 13pt, Lề 2cm)")
-        self.chk_decorate_word.setChecked(opts.get("decorate_word", False) and (not saver_opt))
+        opts_row1.addWidget(self.cb_word_layout)
 
-        self.chk_compact_paper_saver.toggled.connect(
-            lambda v: self.chk_decorate_word.setChecked(False) if v else None
+        auto_pill = QLabel(
+            "✓  <b>Tự động bật:</b>  Xóa Watermark &amp; dấu đỏ  •  "
+            "Tách nền ảnh chụp  •  Tách 2 cột  •  OMML / MathType  •  Cắt &amp; dàn trang hình"
         )
-        self.chk_decorate_word.toggled.connect(
-            lambda v: self.chk_compact_paper_saver.setChecked(False) if v else None
-        )
-
-        self.chk_detect_images = QCheckBox("Tự động nhận diện và cắt hình minh họa vào Word")
-        self.chk_detect_images.setChecked(opts.get("detect_and_insert_images", True))
-        self.chk_ai_redraw = QCheckBox("✨ AI vẽ lại hình mờ/nghiêng (Giữ nguyên nếu hình gốc đã nét đẹp)")
-        self.chk_ai_redraw.setChecked(opts.get("ai_geometry_redraw", True))
-        self.chk_smart_layout = QCheckBox("Bố cục thông minh: Đặt hình bên phải câu hỏi (Smart Fluid Layout)")
-        self.chk_smart_layout.setChecked(opts.get("smart_layout", True))
-        self.chk_format_mc = QCheckBox("Dàn trang trắc nghiệm 4 cột / 2 cột tự động (Chuẩn BGD)")
-        self.chk_format_mc.setChecked(opts.get("format_multiple_choice", True))
-        self.chk_mcmix = QCheckBox("Trộn đề McMix, SmartTest (Tag [NB], gạch chân đáp án)")
-        self.chk_mcmix.setChecked(opts.get("mcmix_compat", False))
-
-        col2.addWidget(self.chk_vietnamese_math)
-        col2.addWidget(self.chk_compact_paper_saver)
-        col2.addWidget(self.chk_decorate_word)
-        col2.addWidget(self.chk_detect_images)
-        col2.addWidget(self.chk_ai_redraw)
-        col2.addWidget(self.chk_smart_layout)
-        col2.addWidget(self.chk_format_mc)
-        col2.addWidget(self.chk_mcmix)
-
-        opts_layout.addLayout(col1)
-        opts_layout.addLayout(col2)
-        layout.addWidget(opts_group)
-
-        # Big Send Action Button
-        self.btn_send = QPushButton("🚀 GỬI YÊU CẦU XỬ LÝ (CHUYỂN SANG WORD)")
-        self.btn_send.setStyleSheet("""
-            QPushButton {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #d92525, stop:1 #e02424);
-                color: white;
-                font-size: 15px;
-                font-weight: bold;
-                padding: 12px;
-                border-radius: 6px;
-            }
-            QPushButton:hover {
-                background: #b91c1c;
-            }
-            QPushButton:disabled {
-                background: #9ca3af;
-                color: #e5e7eb;
-            }
+        auto_pill.setStyleSheet("""
+            background-color: #EFF6FF;
+            color: #1E40AF;
+            border: 1px solid #DBEAFE;
+            border-radius: 6px;
+            padding: 5px 10px;
+            font-size: 11.5px;
         """)
-        self.btn_send.clicked.connect(self._start_conversion)
-        layout.addWidget(self.btn_send)
+        opts_row1.addWidget(auto_pill, 1)
+        opts_vbox.addLayout(opts_row1)
 
-        # Progress bar
+        # Row 2: 4 clean optional toggles with generous breathing room (zero overlap on any screen size)
+        opts_row2 = QHBoxLayout()
+        opts_row2.setSpacing(22)
+
+        lbl_opt_extra = QLabel("Tùy chọn thêm:")
+        lbl_opt_extra.setStyleSheet("font-weight: 600; color: #475569; font-size: 12.5px;")
+        opts_row2.addWidget(lbl_opt_extra)
+
+        self.chk_ai_redraw = QCheckBox("✨ AI vẽ lại hình mờ/nghiêng")
+        self.chk_ai_redraw.setChecked(opts.get("ai_geometry_redraw", True))
+        self.chk_ai_redraw.setToolTip("Chỉ dùng AI vẽ lại vector 300 DPI đối với hình học chụp mờ/nghiêng; tự động giữ nguyên hình đã nét đẹp sẵn và ảnh thực tế.")
+        opts_row2.addWidget(self.chk_ai_redraw)
+
+        self.chk_mcmix = QCheckBox("Trộn đề McMix / SmartTest")
+        self.chk_mcmix.setChecked(opts.get("mcmix_compat", False))
+        self.chk_mcmix.setToolTip("Tự động gắn thẻ mức độ [NB]/[TH]/[VD]/[VDC] và gạch chân đáp án chuẩn phần mềm trộn đề.")
+        opts_row2.addWidget(self.chk_mcmix)
+
+        self.chk_export_tex = QCheckBox("Xuất thêm LaTeX (.tex)")
+        self.chk_export_tex.setChecked(opts.get("export_tex", False))
+        self.chk_export_tex.setToolTip("Xuất song song mã nguồn .tex cho Overleaf / TeXmaker.")
+        opts_row2.addWidget(self.chk_export_tex)
+
+        self.chk_toggle_tex = QCheckBox("Mở Toggle TeX (MathType)")
+        self.chk_toggle_tex.setChecked(opts.get("toggle_tex", False))
+        self.chk_toggle_tex.setToolTip("Giữ mã $...$ thô và tự gọi MathType Toggle TeX khi mở Word thay vì dùng công thức OMML gốc.")
+        opts_row2.addWidget(self.chk_toggle_tex)
+
+        opts_row2.addStretch()
+        opts_vbox.addLayout(opts_row2)
+
+        layout.addWidget(opts_card)
+
+        # ===== 3. PRIMARY CTA & PROGRESS ROW =====
+        action_row = QHBoxLayout()
+        action_row.setSpacing(12)
+
+        self.btn_send = QPushButton("🚀  BẮT ĐẦU CHUYỂN ĐỔI SANG WORD")
+        self.btn_send.setProperty("variant", "cta")
+        self.btn_send.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_send.setMinimumHeight(40)
+        self.btn_send.setMinimumWidth(310)
+        self.btn_send.clicked.connect(self._start_conversion)
+        action_row.addWidget(self.btn_send)
+
         self.progress_bar = QProgressBar()
         self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(True)
-        self.progress_bar.setStyleSheet("""
-            QProgressBar {
-                height: 24px;
-                text-align: center;
-                font-weight: bold;
-                border: 1px solid #d0d7de;
-                border-radius: 4px;
-                background-color: #f6f8fa;
-            }
-            QProgressBar::chunk {
-                background-color: #28a745;
-                border-radius: 3px;
-            }
-        """)
-        layout.addWidget(self.progress_bar)
+        self.progress_bar.setFormat("Sẵn sàng xử lý")
+        self.progress_bar.setMinimumHeight(26)
+        action_row.addWidget(self.progress_bar, 1)
 
-        # 3. Side-by-Side Visual Diff Splitter (Khung đối chiếu song song: Scan gốc vs Văn bản bóc tách)
+        layout.addLayout(action_row)
+
+        # ===== 4. EXPANDED SIDE-BY-SIDE VISUAL WORKSPACE =====
         self.preview_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.preview_splitter.setStyleSheet("""
-            QSplitter::handle {
-                background-color: #cbd5e1;
-                width: 5px;
-                border-radius: 2px;
-            }
-            QSplitter::handle:hover {
-                background-color: #0078d4;
-            }
-        """)
+        self.preview_splitter.setMinimumHeight(290)
 
-        # LEFT PANEL: Original Scanned Page Preview
-        left_panel = QWidget()
+        # LEFT PANEL: Original Scanned Page Preview Card
+        left_panel = QFrame()
+        left_panel.setProperty("card", True)
         left_vbox = QVBoxLayout(left_panel)
-        left_vbox.setContentsMargins(0, 0, 0, 0)
-        left_vbox.setSpacing(4)
+        left_vbox.setContentsMargins(10, 8, 10, 10)
+        left_vbox.setSpacing(6)
 
-        # Left header bar: Page navigator
         left_bar = QHBoxLayout()
-        left_bar.setContentsMargins(4, 2, 4, 2)
-        lbl_left_title = QLabel("📄 <b>Trang scan gốc:</b>")
-        lbl_left_title.setStyleSheet("color: #0f172a; font-size: 12px;")
+        left_bar.setContentsMargins(2, 0, 2, 0)
+        left_bar.setSpacing(6)
+        lbl_left_title = QLabel("📄  Trang gốc")
+        lbl_left_title.setStyleSheet("color: #0F172A; font-size: 12.5px; font-weight: 700;")
         left_bar.addWidget(lbl_left_title)
 
         self.btn_prev_page = QPushButton("◀")
+        self.btn_prev_page.setProperty("variant", "pill")
         self.btn_prev_page.setFixedWidth(28)
         self.btn_prev_page.setToolTip("Trang trước")
         self.btn_prev_page.clicked.connect(self._prev_preview_page)
@@ -893,10 +888,11 @@ class MainWindow(QMainWindow):
         left_bar.addWidget(self.btn_prev_page)
 
         self.lbl_page_counter = QLabel("0 / 0")
-        self.lbl_page_counter.setStyleSheet("font-weight: bold; color: #1e40af; font-size: 12px;")
+        self.lbl_page_counter.setStyleSheet("font-weight: 700; color: #1D4ED8; font-size: 12px; padding: 0 4px;")
         left_bar.addWidget(self.lbl_page_counter)
 
         self.btn_next_page = QPushButton("▶")
+        self.btn_next_page.setProperty("variant", "pill")
         self.btn_next_page.setFixedWidth(28)
         self.btn_next_page.setToolTip("Trang tiếp")
         self.btn_next_page.clicked.connect(self._next_preview_page)
@@ -906,66 +902,60 @@ class MainWindow(QMainWindow):
         left_bar.addStretch()
 
         self.btn_fit_page = QPushButton("🔍 Vừa khung")
-        self.btn_fit_page.setStyleSheet("font-size: 11px; padding: 2px 8px;")
+        self.btn_fit_page.setProperty("variant", "pill")
         self.btn_fit_page.clicked.connect(self._fit_preview_image)
         left_bar.addWidget(self.btn_fit_page)
 
         left_vbox.addLayout(left_bar)
 
-        # Scroll area for page image
         self.scroll_page_preview = QScrollArea()
         self.scroll_page_preview.setWidgetResizable(True)
-        self.scroll_page_preview.setStyleSheet("background-color: #f8fafc; border: 1px solid #d0d7de; border-radius: 4px;")
-        self.lbl_page_image = QLabel("Chưa có trang scan nào để xem trước.\nNhấn 'GỬI YÊU CẦU XỬ LÝ' để bắt đầu số hóa.")
+        self.scroll_page_preview.setStyleSheet("QScrollArea { background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; }")
+        self.lbl_page_image = QLabel("Chưa có trang tài liệu để xem trước.\nChọn file và nhấn 'BẮT ĐẦU CHUYỂN ĐỔI SANG WORD'.")
         self.lbl_page_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_page_image.setStyleSheet("color: #64748b; font-size: 13px; font-style: italic;")
+        self.lbl_page_image.setStyleSheet("color: #64748B; font-size: 12.5px; background: transparent;")
         self.scroll_page_preview.setWidget(self.lbl_page_image)
-        left_vbox.addWidget(self.scroll_page_preview)
+        left_vbox.addWidget(self.scroll_page_preview, 1)
 
-        # RIGHT PANEL: Recognized Markdown & LaTeX
-        right_panel = QWidget()
+        # RIGHT PANEL: Recognized Markdown & LaTeX Editor Card
+        right_panel = QFrame()
+        right_panel.setProperty("card", True)
         right_vbox = QVBoxLayout(right_panel)
-        right_vbox.setContentsMargins(0, 0, 0, 0)
-        right_vbox.setSpacing(4)
+        right_vbox.setContentsMargins(10, 8, 10, 10)
+        right_vbox.setSpacing(6)
 
         right_bar = QHBoxLayout()
-        right_bar.setContentsMargins(4, 2, 4, 2)
-        lbl_right_title = QLabel("📝 <b>Văn bản & Công thức bóc tách:</b>")
-        lbl_right_title.setStyleSheet("color: #0f172a; font-size: 12px;")
+        right_bar.setContentsMargins(2, 0, 2, 0)
+        right_bar.setSpacing(6)
+        lbl_right_title = QLabel("📝  Nội dung & Công thức")
+        lbl_right_title.setStyleSheet("color: #0F172A; font-size: 12.5px; font-weight: 700;")
         right_bar.addWidget(lbl_right_title)
 
         right_bar.addStretch()
 
-        self.btn_reocr_page = QPushButton("🔄 Quét lại trang này")
+        self.btn_reocr_page = QPushButton("🔄 Quét lại")
+        self.btn_reocr_page.setProperty("variant", "pill")
         self.btn_reocr_page.setEnabled(False)
         self.btn_reocr_page.setToolTip("Xóa bộ đệm của riêng trang đang xem và yêu cầu AI quét lại trang này")
-        self.btn_reocr_page.setStyleSheet(
-            "QPushButton { background-color: #f59e0b; color: white; font-size: 11px; font-weight: bold; padding: 3px 8px; border-radius: 3px; }"
-            "QPushButton:hover { background-color: #d97706; }"
-            "QPushButton:disabled { background-color: #e2e8f0; color: #94a3b8; }"
-        )
         self.btn_reocr_page.clicked.connect(self._reocr_current_page)
         right_bar.addWidget(self.btn_reocr_page)
 
-        self.btn_save_edit_rebuild = QPushButton("💾 Lưu sửa chữ & Xuất lại Word")
+        self.btn_save_edit_rebuild = QPushButton("💾 Lưu && Xuất Word")
+        self.btn_save_edit_rebuild.setProperty("variant", "primary")
         self.btn_save_edit_rebuild.setEnabled(False)
-        self.btn_save_edit_rebuild.setToolTip("Lưu nội dung bạn vừa gõ chỉnh sửa ở khung dưới và tạo lại file Word (.docx) ngay lập tức không tốn API")
-        self.btn_save_edit_rebuild.setStyleSheet(
-            "QPushButton { background-color: #0284c7; color: white; font-size: 11px; font-weight: bold; padding: 3px 8px; border-radius: 3px; }"
-            "QPushButton:hover { background-color: #0369a1; }"
-            "QPushButton:disabled { background-color: #e2e8f0; color: #94a3b8; }"
-        )
+        self.btn_save_edit_rebuild.setStyleSheet("padding: 3px 10px; font-size: 11.5px;")
+        self.btn_save_edit_rebuild.setToolTip("Lưu nội dung bạn vừa chỉnh sửa và xuất lại file Word (.docx) ngay không tốn API")
         self.btn_save_edit_rebuild.clicked.connect(self._save_edited_text_and_rebuild)
         right_bar.addWidget(self.btn_save_edit_rebuild)
 
-        self.btn_view_mode_page = QPushButton("Trang đang chọn")
+        self.btn_view_mode_page = QPushButton("Trang hiện tại")
+        self.btn_view_mode_page.setProperty("variant", "pill")
         self.btn_view_mode_page.setCheckable(True)
         self.btn_view_mode_page.setChecked(True)
-        self.btn_view_mode_page.setStyleSheet("font-size: 11px; padding: 2px 8px;")
 
-        self.btn_view_mode_all = QPushButton("Toàn bộ tài liệu")
+        self.btn_view_mode_all = QPushButton("Toàn bộ")
+        self.btn_view_mode_all.setProperty("variant", "pill")
         self.btn_view_mode_all.setCheckable(True)
-        self.btn_view_mode_all.setStyleSheet("font-size: 11px; padding: 2px 8px;")
 
         self.bg_view_mode = QButtonGroup()
         self.bg_view_mode.addButton(self.btn_view_mode_page)
@@ -978,108 +968,57 @@ class MainWindow(QMainWindow):
         right_vbox.addLayout(right_bar)
 
         self.txt_result = QTextEdit()
-        self.txt_result.setPlaceholderText("Kết quả văn bản bóc tách và công thức LaTeX sẽ hiển thị trực tiếp tại đây...")
-        self.txt_result.setStyleSheet("font-family: 'Consolas', 'Times New Roman'; font-size: 13px; border: 1px solid #d0d7de; border-radius: 4px;")
-        right_vbox.addWidget(self.txt_result)
+        self.txt_result.setPlaceholderText("Nội dung văn bản và công thức toán LaTeX sau khi nhận diện sẽ hiển thị trực tiếp tại đây...")
+        self.txt_result.setStyleSheet("QTextEdit { font-family: 'Consolas', 'Segoe UI'; font-size: 13px; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 6px; }")
+        right_vbox.addWidget(self.txt_result, 1)
 
         self.preview_splitter.addWidget(left_panel)
         self.preview_splitter.addWidget(right_panel)
-        self.preview_splitter.setSizes([450, 550])
+        self.preview_splitter.setSizes([470, 620])
 
-        layout.addWidget(self.preview_splitter)
+        layout.addWidget(self.preview_splitter, 1)
 
-        # Bottom Action Bar
+        # ===== 5. UNIFIED BOTTOM RESULT TOOLBAR =====
         bottom_h = QHBoxLayout()
-        bottom_h.setSpacing(10)
+        bottom_h.setSpacing(8)
 
         self.btn_open_word = QPushButton("📄 Mở file Word")
+        self.btn_open_word.setProperty("variant", "success")
+        self.btn_open_word.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_open_word.setEnabled(False)
-        self.btn_open_word.setStyleSheet("""
-            QPushButton {
-                background-color: #0078d4;
-                color: white;
-                font-size: 13px;
-                font-weight: bold;
-                padding: 8px 16px;
-                border-radius: 4px;
-            }
-            QPushButton:hover { background-color: #005a9e; }
-            QPushButton:disabled { background-color: #d1d5db; color: #9ca3af; }
-        """)
         self.btn_open_word.clicked.connect(self._open_word_file)
         bottom_h.addWidget(self.btn_open_word)
 
-        self.btn_open_tex = QPushButton("📑 Mở file LaTeX (.tex)")
-        self.btn_open_tex.setEnabled(False)
-        self.btn_open_tex.setStyleSheet("""
-            QPushButton {
-                background-color: #7c3aed;
-                color: white;
-                font-size: 13px;
-                font-weight: bold;
-                padding: 8px 16px;
-                border-radius: 4px;
-            }
-            QPushButton:hover { background-color: #6d28d9; }
-            QPushButton:disabled { background-color: #d1d5db; color: #9ca3af; }
-        """)
-        self.btn_open_tex.clicked.connect(self._open_tex_file)
-        bottom_h.addWidget(self.btn_open_tex)
-
-        self.btn_open_output = QPushButton("📂 Mở thư mục kết quả")
-        self.btn_open_output.setStyleSheet("""
-            QPushButton {
-                background-color: #17a2b8;
-                color: white;
-                font-size: 13px;
-                font-weight: bold;
-                padding: 8px 16px;
-                border-radius: 4px;
-            }
-            QPushButton:hover { background-color: #138496; }
-        """)
-        self.btn_open_output.clicked.connect(self._open_output_folder)
-        bottom_h.addWidget(self.btn_open_output)
-
-        self.btn_review_images = QPushButton("🖼 Xem lại & chỉnh hình ảnh")
+        self.btn_review_images = QPushButton("🖼 Xem lại && chỉnh hình ảnh")
+        self.btn_review_images.setProperty("variant", "primary")
+        self.btn_review_images.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_review_images.setEnabled(False)
-        self.btn_review_images.setStyleSheet("""
-            QPushButton {
-                background-color: #28a745;
-                color: white;
-                font-size: 13px;
-                font-weight: bold;
-                padding: 8px 16px;
-                border-radius: 4px;
-            }
-            QPushButton:hover { background-color: #218838; }
-            QPushButton:disabled { background-color: #d1d5db; color: #9ca3af; }
-        """)
         self.btn_review_images.clicked.connect(self._show_review_dialog)
         bottom_h.addWidget(self.btn_review_images)
 
+        self.btn_open_output = QPushButton("📂 Thư mục kết quả")
+        self.btn_open_output.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_output.clicked.connect(self._open_output_folder)
+        bottom_h.addWidget(self.btn_open_output)
+
+        self.btn_open_tex = QPushButton("📑 Mở LaTeX (.tex)")
+        self.btn_open_tex.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_tex.setEnabled(False)
+        self.btn_open_tex.clicked.connect(self._open_tex_file)
+        bottom_h.addWidget(self.btn_open_tex)
+
+        bottom_h.addStretch()
+
         self.btn_copy = QPushButton("📋 Copy nội dung")
-        self.btn_copy.setStyleSheet("padding: 8px 14px; font-weight: bold;")
+        self.btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_copy.clicked.connect(lambda: self.txt_result.selectAll() or self.txt_result.copy())
         bottom_h.addWidget(self.btn_copy)
 
-        self.btn_copy_tex = QPushButton("📋 Sao chép mã TeX (MathType Alt+\\)")
+        self.btn_copy_tex = QPushButton("📋 Sao chép mã TeX (Alt+\\)")
+        self.btn_copy_tex.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_copy_tex.setToolTip("Sao chép toàn bộ văn bản và công thức LaTeX để dán vào Word, sau đó bấm Alt + \\ để chuyển thành MathType tức thì.")
-        self.btn_copy_tex.setStyleSheet("""
-            QPushButton {
-                background-color: #4b5563;
-                color: white;
-                font-size: 13px;
-                font-weight: bold;
-                padding: 8px 14px;
-                border-radius: 4px;
-            }
-            QPushButton:hover { background-color: #374151; }
-        """)
         self.btn_copy_tex.clicked.connect(self._copy_tex_code)
         bottom_h.addWidget(self.btn_copy_tex)
-
-        bottom_h.addStretch()
 
         layout.addLayout(bottom_h)
 
@@ -1110,29 +1049,21 @@ class MainWindow(QMainWindow):
         f_h.addWidget(self.txt_split_file)
 
         btn_browse_split = QPushButton("📂 Chọn PDF...")
-        btn_browse_split.setStyleSheet("""
-            QPushButton {
-                background-color: #0078d4;
-                color: #ffffff;
-                font-weight: bold;
-                padding: 6px 18px;
-                border-radius: 4px;
-            }
-            QPushButton:hover { background-color: #005a9e; }
-        """)
+        btn_browse_split.setProperty("variant", "primary")
+        btn_browse_split.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_browse_split.clicked.connect(self._browse_split_pdf)
         f_h.addWidget(btn_browse_split)
         split_layout.addLayout(f_h)
 
         info_h = QHBoxLayout()
         self.lbl_pdf_info = QLabel("Tổng số trang: Chưa chọn file")
-        self.lbl_pdf_info.setStyleSheet("font-weight: bold; color: #0284c7; font-size: 13px;")
+        self.lbl_pdf_info.setStyleSheet("font-weight: 700; color: #1D4ED8; font-size: 13px;")
         info_h.addWidget(self.lbl_pdf_info)
 
         info_h.addStretch()
 
         lbl_chunk = QLabel("Số trang mỗi phần:")
-        lbl_chunk.setStyleSheet("font-weight: bold;")
+        lbl_chunk.setStyleSheet("font-weight: 600;")
         info_h.addWidget(lbl_chunk)
         self.spin_chunk_size = QSpinBox()
         self.spin_chunk_size.setRange(5, 200)
@@ -1140,20 +1071,10 @@ class MainWindow(QMainWindow):
         info_h.addWidget(self.spin_chunk_size)
         split_layout.addLayout(info_h)
 
-        btn_do_split = QPushButton("✂ TIẾN HÀNH CHIA NHỎ PDF NGAY")
-        btn_do_split.setStyleSheet("""
-            QPushButton {
-                background-color: #28a745;
-                color: white;
-                font-size: 14px;
-                font-weight: bold;
-                padding: 10px;
-                border-radius: 4px;
-            }
-            QPushButton:hover {
-                background-color: #218838;
-            }
-        """)
+        btn_do_split = QPushButton("✂  TIẾN HÀNH CHIA NHỎ PDF NGAY")
+        btn_do_split.setProperty("variant", "success")
+        btn_do_split.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_do_split.setMinimumHeight(38)
         btn_do_split.clicked.connect(self._do_split_pdf)
         split_layout.addWidget(btn_do_split)
 
@@ -1190,6 +1111,7 @@ class MainWindow(QMainWindow):
         add_h.addWidget(self.txt_new_key)
 
         btn_add_key = QPushButton("➕ Thêm Key")
+        btn_add_key.setProperty("variant", "primary")
         btn_add_key.clicked.connect(self._add_key)
         add_h.addWidget(btn_add_key)
 
@@ -1199,13 +1121,14 @@ class MainWindow(QMainWindow):
         add_h.addWidget(btn_paste_keys)
 
         btn_del_key = QPushButton("🗑 Xóa Key")
+        btn_del_key.setProperty("variant", "danger")
         btn_del_key.clicked.connect(self._del_key)
         add_h.addWidget(btn_del_key)
         key_layout.addLayout(add_h)
 
         tools_h = QHBoxLayout()
         self.btn_test_keys = QPushButton("🩺 Kiểm tra tất cả Keys")
-        self.btn_test_keys.setStyleSheet("QPushButton { background-color: #0284c7; color: white; font-weight: bold; padding: 5px 12px; border-radius: 4px; } QPushButton:hover { background-color: #0369a1; }")
+        self.btn_test_keys.setProperty("variant", "primary")
         self.btn_test_keys.clicked.connect(self._test_all_keys)
         tools_h.addWidget(self.btn_test_keys)
 
@@ -1225,7 +1148,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(key_group)
 
         # Model & threshold & Multi-Workers
-        model_group = QGroupBox("Cấu hình Tăng tốc Xử lý & Model AI (Độc lập Đọc Chữ / Vẽ Hình)")
+        model_group = QGroupBox("Cấu hình Tăng tốc Xử lý && Model AI (Độc lập Đọc Chữ / Vẽ Hình)")
         m_layout = QGridLayout(model_group)
         m_layout.setContentsMargins(15, 15, 15, 15)
         m_layout.setHorizontalSpacing(15)
@@ -1245,7 +1168,7 @@ class MainWindow(QMainWindow):
             "gemini-3.1-pro-preview",
         ]
 
-        m_layout.addWidget(QLabel("Model Đọc Chữ & Công Thức (OCR):"), 0, 0)
+        m_layout.addWidget(QLabel("Model Đọc Chữ / Công Thức (OCR):"), 0, 0)
         self.cb_model = QComboBox()
         self.cb_model.setEditable(True)
         self.cb_model.addItems(recommended_ocr_models)
@@ -1265,7 +1188,7 @@ class MainWindow(QMainWindow):
         self.cb_figure_model.setEditable(True)
         self.cb_figure_model.addItems(recommended_fig_models)
         self.cb_figure_model.setCurrentText(self.config.get("figure_model") or "gemini-4-hydrogen")
-        self.cb_figure_model.setToolTip("gemini-4-hydrogen (mặc định): Suy luận sâu vẽ hình 2D/3D chuẩn (timeout 90s), tự dự phòng sang gemini-3-flash-preview nếu bận.")
+        self.cb_figure_model.setToolTip("gemini-4-hydrogen (mặc định): Suy luận sâu vẽ hình 2D/3D chuẩn, tự dự phòng sang gemini-3-flash-preview nếu bận.")
         m_layout.addWidget(self.cb_figure_model, 1, 1)
 
         m_layout.addWidget(QLabel("Ngưỡng trễ đổi Key (giây):"), 1, 2)
@@ -1275,17 +1198,18 @@ class MainWindow(QMainWindow):
         m_layout.addWidget(self.spin_threshold, 1, 3)
 
         lbl_hint = QLabel(
-            "✨ <i>Cấu hình tối ưu: OCR dùng <b>gemini-3-flash-preview</b> (ổn định ~20s/trang, không 503), "
-            "còn Vẽ lại hình học dùng <b>gemini-4-hydrogen</b> (suy luận sâu, tự dự phòng 3-flash-preview nếu bận).</i>"
+            "✨ <i>Cấu hình khuyến nghị doanh nghiệp: OCR dùng <b>gemini-3-flash-preview</b> (nhanh &amp; ổn định), "
+            "còn AI Vẽ lại hình mờ/nghiêng dùng <b>gemini-4-hydrogen</b> (tự giữ nguyên hình gốc đã rõ nét đẹp sẵn).</i>"
         )
         lbl_hint.setWordWrap(True)
-        lbl_hint.setStyleSheet("color: #0078d4; font-size: 11px;")
+        lbl_hint.setStyleSheet("color: #1D4ED8; font-size: 11.5px;")
         m_layout.addWidget(lbl_hint, 2, 0, 1, 4)
 
         layout.addWidget(model_group)
 
-        btn_save_cfg = QPushButton("💾 LƯU CẤU HÌNH VÀO FILE")
-        btn_save_cfg.setStyleSheet("background-color: #0078d4; color: white; font-weight: bold; padding: 10px;")
+        btn_save_cfg = QPushButton("💾  LƯU CẤU HÌNH VÀO FILE")
+        btn_save_cfg.setProperty("variant", "cta")
+        btn_save_cfg.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_save_cfg.clicked.connect(self._save_config_from_ui)
         layout.addWidget(btn_save_cfg)
 
@@ -1516,22 +1440,25 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Lỗi đọc file", f"Không thể nạp file cấu hình: {e}")
 
     def _collect_ui_options(self) -> Dict[str, Any]:
+        is_paper_saver = (self.cb_word_layout.currentIndex() == 0) if hasattr(self, "cb_word_layout") else True
         return {
-            "create_word": self.chk_create_word.isChecked(),
-            "normalize_gemini": self.chk_normalize_gemini.isChecked(),
-            "toggle_tex": self.chk_toggle_tex.isChecked(),
-            "compact_paper_saver": self.chk_compact_paper_saver.isChecked(),
-            "vietnamese_in_math": self.chk_vietnamese_math.isChecked(),
-            "decorate_word": self.chk_decorate_word.isChecked(),
-            "detect_and_insert_images": self.chk_detect_images.isChecked(),
+            # Các tính năng cốt lõi luôn tự động bật (ẩn khỏi giao diện để gọn gàng, chuyên nghiệp)
+            "create_word": True,
+            "normalize_gemini": True,
+            "vietnamese_in_math": True,
+            "detect_and_insert_images": True,
+            "smart_layout": True,
+            "format_multiple_choice": True,
+            "enhance_scans": True,
+            "remove_stamps": True,
+            "auto_detect_columns": True,
+            # Các tùy chọn người dùng có thể chủ động lựa chọn
+            "compact_paper_saver": is_paper_saver,
+            "decorate_word": not is_paper_saver,
             "ai_geometry_redraw": self.chk_ai_redraw.isChecked(),
-            "smart_layout": self.chk_smart_layout.isChecked(),
-            "format_multiple_choice": self.chk_format_mc.isChecked(),
-            "enhance_scans": self.chk_enhance_scans.isChecked(),
-            "remove_stamps": self.chk_remove_stamps.isChecked(),
-            "auto_detect_columns": self.chk_auto_columns.isChecked(),
+            "mcmix_compat": self.chk_mcmix.isChecked(),
             "export_tex": self.chk_export_tex.isChecked(),
-            "mcmix_compat": self.chk_mcmix.isChecked()
+            "toggle_tex": self.chk_toggle_tex.isChecked(),
         }
 
     def _save_config_from_ui(self):
@@ -1543,6 +1470,7 @@ class MainWindow(QMainWindow):
         self.config["concurrent_workers"] = self.spin_workers.value()
         self.config["options"] = self._collect_ui_options()
         self._save_config()
+        self._refresh_key_badge()
         QMessageBox.information(self, "Thành công", f"Đã lưu cấu hình thành công ({len(keys)} API Keys)!")
 
     def _start_conversion(self):
@@ -1656,7 +1584,7 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self.worker.stop()
         self.btn_send.setEnabled(True)
-        self.btn_send.setText("🚀 GỬI YÊU CẦU XỬ LÝ (CHUYỂN SANG WORD)")
+        self.btn_send.setText("🚀  BẮT ĐẦU CHUYỂN ĐỔI SANG WORD")
         self.progress_bar.setFormat("Đã dừng tiến trình!")
 
     def _on_progress(self, current: int, total: int, text: str):
@@ -1769,7 +1697,7 @@ class MainWindow(QMainWindow):
             target_p = self.reocr_single_page_num
             self.reocr_single_page_num = None
             self.btn_send.setEnabled(True)
-            self.btn_send.setText("🚀 GỬI YÊU CẦU XỬ LÝ (CHUYỂN SANG WORD)")
+            self.btn_send.setText("🚀  BẮT ĐẦU CHUYỂN ĐỔI SANG WORD")
 
             new_md = all_markdown[0] if all_markdown else ""
             if target_p in self.last_pages_processed:
@@ -1786,7 +1714,7 @@ class MainWindow(QMainWindow):
             self.current_figures = merged_figs
 
             self.btn_review_images.setEnabled(True)
-            self.btn_review_images.setText(f"🖼 Xem lại & chỉnh hình ảnh ({len(self.current_figures)} hình)")
+            self.btn_review_images.setText(f"🖼 Xem lại && chỉnh hình ảnh ({len(self.current_figures)} hình)")
             self._update_preview_display()
             self._rebuild_word_with_figures(silent=True)
             QMessageBox.information(self, "Quét lại hoàn tất", f"Đã quét lại Trang {target_p} và cập nhật xong file Word (.docx)!")
@@ -1808,7 +1736,7 @@ class MainWindow(QMainWindow):
             self.btn_open_tex.setEnabled(True)
 
         self.btn_review_images.setEnabled(True)
-        self.btn_review_images.setText(f"🖼 Xem lại & chỉnh hình ảnh ({len(self.current_figures)} hình)")
+        self.btn_review_images.setText(f"🖼 Xem lại && chỉnh hình ảnh ({len(self.current_figures)} hình)")
 
         # Auto Toggle TeX or Open Word if checked
         if docx_path and self.chk_toggle_tex.isChecked():
@@ -1827,7 +1755,7 @@ class MainWindow(QMainWindow):
 
     def _on_batch_all_finished(self):
         self.btn_send.setEnabled(True)
-        self.btn_send.setText("🚀 GỬI YÊU CẦU XỬ LÝ (CHUYỂN SANG WORD)")
+        self.btn_send.setText("🚀  BẮT ĐẦU CHUYỂN ĐỔI SANG WORD")
         self.progress_bar.setValue(100)
         self.progress_bar.setFormat("Hoàn tất xử lý 100%!")
 
@@ -1880,7 +1808,7 @@ class MainWindow(QMainWindow):
                 return
 
         self.btn_send.setEnabled(True)
-        self.btn_send.setText("🚀 GỬI YÊU CẦU XỬ LÝ (CHUYỂN SANG WORD)")
+        self.btn_send.setText("🚀  BẮT ĐẦU CHUYỂN ĐỔI SANG WORD")
         self._update_preview_display()
         QMessageBox.critical(self, "Lỗi xử lý", f"Đã xảy ra lỗi: {err_msg}")
 
@@ -2023,7 +1951,7 @@ class MainWindow(QMainWindow):
         )
         if dlg.exec() == ReviewDialog.DialogCode.Accepted:
             # User accepted review/adjustments, re-generate Word with selected/updated figures
-            self.btn_review_images.setText(f"🖼 Xem lại & chỉnh hình ảnh ({len(self.current_figures)} hình)")
+            self.btn_review_images.setText(f"🖼 Xem lại && chỉnh hình ảnh ({len(self.current_figures)} hình)")
             self._rebuild_word_with_figures()
 
     def _rebuild_word_with_figures(self, silent: bool = False):
@@ -2046,14 +1974,14 @@ class MainWindow(QMainWindow):
                 selected_maps[p_num][fig["id"]] = fig["cropped_path"]
 
         is_tex_mode = self.chk_toggle_tex.isChecked() if hasattr(self, 'chk_toggle_tex') else False
-        is_paper_saver = self.chk_compact_paper_saver.isChecked() if hasattr(self, 'chk_compact_paper_saver') else True
+        is_paper_saver = (self.cb_word_layout.currentIndex() == 0) if hasattr(self, 'cb_word_layout') else True
         wb = WordBuilder(
             font_name="Palatino Linotype" if is_paper_saver else "Times New Roman",
             font_size_pt=11.0 if is_paper_saver else 13.0,
             convert_to_omml=not is_tex_mode,
             toggle_tex_mode=is_tex_mode,
-            format_multiple_choice=self.chk_format_mc.isChecked() if hasattr(self, 'chk_format_mc') else True,
-            smart_layout=self.chk_smart_layout.isChecked() if hasattr(self, 'chk_smart_layout') else True,
+            format_multiple_choice=True,
+            smart_layout=True,
             compact_paper_saver=is_paper_saver
         )
         first_page = self.last_markdown_pages[0].strip() if self.last_markdown_pages else ""

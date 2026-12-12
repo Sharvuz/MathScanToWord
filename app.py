@@ -109,6 +109,7 @@ def main():
 
         from PyQt6.QtWidgets import QApplication
         from PyQt6.QtCore import Qt
+        from gui.theme import apply_enterprise_theme
         from gui.main_window import MainWindow
 
         # Enable high DPI scaling
@@ -116,7 +117,7 @@ def main():
             Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
         )
         app = QApplication(sys.argv)
-        app.setStyle("Fusion")
+        apply_enterprise_theme(app)
 
         window = MainWindow()
         window.show()
