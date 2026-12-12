@@ -12,6 +12,8 @@ __pycache__/
 
 # Sensitive credentials & local user configs
 config.json
+gemini_keys_backup.json
+*keys*.json
 
 # Processing Cache, Checkpoints, & Scratch
 cache/
