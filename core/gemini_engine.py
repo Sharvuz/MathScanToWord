@@ -46,9 +46,12 @@ QUY TẮC CỐT LÕI:
   + TUYỆT ĐỐI KHÔNG CẮT DÍNH DÒNG CHỮ ĐỀ BÀI Ở TRÊN HOẶC DƯỚI HÌNH (như 'Đoạn thẳng PQ', 'Cho tam giác...', 'chứa 5 viên bi...').
   + Đặt đúng thẻ [HINH_1], [HINH_2],... vào ngay bên dưới câu hỏi/bài toán có hình đó (hoặc trong ô bảng đáp án).
 
-4. TƯƠNG THÍCH TRỘN ĐỀ THI & ĐÁP ÁN TRẮC NGHIỆM:
+4. TƯƠNG THÍCH TRỘN ĐỀ THI, LỌC WATERMARK & SỬA LỖI FONT CŨ:
+- BỎ QUA WATERMARK & TÊN MIỀN QUẢNG CÁO: Tuyệt đối KHÔNG chép lại các chữ đóng dấu chìm/watermark in chéo đè lên trang giấy (như tên trường in mờ chéo ngang trang, logo chìm) và KHÔNG chép tên miền website quảng cáo ở góc trang (như VIETMATHS.NET, TOANMATH.COM, THUVIENHOCLIEU.COM...).
+- BỎ QUA SỐ TRANG LẺ Ở CUỐI TRANG & THẺ HTML LẠ: Không ghi số trang rời rạc ở chân trang (như 'Trang 1', 'TRANG 6', '26'). TUYỆT ĐỐI KHÔNG dùng các thẻ HTML như <p align="right">, <div>, <span> (chỉ dùng Markdown chuẩn và thẻ <br> bên trong bảng).
+- TỰ ĐỘNG SỬA LỖI FONT TIẾNG VIỆT CŨ (VNI / TCVN3): Nếu tài liệu gốc bị lỗi bảng mã font cũ (ví dụ 'hỡnh thang cõn', 'định lớ', 'tớnh chất', 'tam giỏc vuụng', 'đường trũn'), hãy tự động khôi phục chuẩn chính tả tiếng Việt ('hình thang cân', 'định lý', 'tính chất', 'tam giác vuông', 'đường tròn').
 - Các phương án trắc nghiệm viết chuẩn dạng A., B., C., D.
-- Nếu đề thi có đánh dấu đáp án đúng (gạch chân, khoanh tròn, in đậm, hoặc dấu * ở chữ cái đáp án), hãy biểu thị bằng thẻ <u>A.</u> hoặc <u>B.</u> để phần mềm trộn đề (McMix, SmartTest) tự động nhận diện.
+- ĐÁP ÁN ĐÚNG vs VẾT BÚT HỌC SINH LÀM NHÁP: CHỈ dùng thẻ <u>A.</u> hoặc <u>B.</u> khi đề gốc IN SẴN gạch chân/in màu đáp án chuẩn hoặc chỉ có duy nhất 1 đáp án đúng rõ ràng. Nếu là tờ đề chụp lại có vết bút bi học sinh khoanh nháp nhiều đáp án hoặc gạch xóa đè lên chữ cái A, B, C, D thì BỎ QUA vết bút nháp đó, viết A., B., C., D. sạch sẽ bình thường.
 - Nếu đề có ghi sẵn mức độ [NB], [TH], [VD], [VDC], hãy giữ nguyên vẹn tag đó ở đầu mỗi câu hỏi.
 
 5. ĐỊNH DẠNG ĐẦU RA (OUTPUT FORMAT):
@@ -487,6 +490,21 @@ class GeminiEngine:
         pattern = rf'(?<!\\)\\({latex_cmds})\b'
         return re.sub(pattern, r'\\\\\1', text)
 
+    @staticmethod
+    def _unescape_double_escaped_newlines(md_text: str) -> str:
+        r"""
+        Khôi phục ký tự xuống dòng thực (\n) khi model trả về chuỗi '\\n' bị escape kép trong JSON,
+        nhưng bảo vệ tuyệt đối 100% các lệnh LaTeX bắt đầu bằng \n (\neq, \not, \nu, \nabla, \ni...).
+        """
+        if not md_text or "\\n" not in md_text:
+            return md_text
+        latex_n_cmds = (
+            r'neq|ne|not|notin|nu|nabla|neg|natural|newline|normalsize|nonumber|ni|'
+            r'nmid|nparallel|nless|ngtr|nleq|ngeq|nleqslant|ngeqslant|nsubseteq|nsupseteq|'
+            r'nsim|ncong|nvdash|nvDash|ntriangleleft|ntriangleright|noindent|newpage|nobreakspace'
+        )
+        return re.sub(rf'(?<!\\)\\n(?!(?:{latex_n_cmds})\b)', '\n', md_text)
+
     def _clean_and_parse_json(self, raw_text: str) -> Dict[str, Any]:
         cleaned = raw_text.strip()
         if cleaned.startswith("```json"):
@@ -502,8 +520,9 @@ class GeminiEngine:
         try:
             data = json.loads(cleaned)
             if isinstance(data, dict):
+                md_out = self._unescape_double_escaped_newlines(data.get("markdown", ""))
                 return {
-                    "markdown": data.get("markdown", ""),
+                    "markdown": md_out,
                     "figures": data.get("figures", [])
                 }
         except Exception as e:
@@ -523,11 +542,11 @@ class GeminiEngine:
 
         if md_match:
             md_text = md_match.group(1)
-            md_text = md_text.replace(r'\n', '\n').replace(r'\"', '"')
+            md_text = self._unescape_double_escaped_newlines(md_text).replace(r'\"', '"')
             return {"markdown": md_text, "figures": figures}
 
         logger.warning("Gemini trả về văn bản tự do thay vì JSON, fallback dùng raw markdown.")
         return {
-            "markdown": raw_text,
+            "markdown": self._unescape_double_escaped_newlines(raw_text),
             "figures": []
         }

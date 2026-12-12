@@ -111,6 +111,14 @@ class PDFProcessor:
             with Image.open(io.BytesIO(pix.tobytes("png"))) as pil_raw:
                 img = pil_raw.convert("RGB")
 
+            # Với trang PDF điện tử gốc (Vector), tự động quét & xóa sạch watermark (tên miền, chữ chéo bán trong suốt)
+            # mà không làm mờ nét chữ vector hay ảnh hưởng đến hình 3D/ảnh chụp minh họa
+            if (not scanned) and remove_stamps:
+                cv_digital = ImagePreprocessor.pil_to_cv2(img)
+                cv_digital, wm_removed = ImagePreprocessor.clean_digital_pdf_watermarks(page, cv_digital, zoom)
+                if wm_removed:
+                    img = ImagePreprocessor.cv2_to_pil(cv_digital)
+
         # Chỉ áp dụng tẩy nền / khử dấu / xoay nghiêng khi là trang Scan (tránh làm gai chữ PDF vector gốc)
         if scanned:
             if enhance:
@@ -126,6 +134,9 @@ class PDFProcessor:
                 cv_img = ImagePreprocessor.pil_to_cv2(img)
                 cv_img, _ = ImagePreprocessor.detect_and_fix_orientation(cv_img)
                 img = ImagePreprocessor.cv2_to_pil(cv_img)
+
+        # Tự động cắt bỏ nửa trắng rỗng nếu trang PDF khổ ngang dạng Booklet chỉ in 1 nửa (vd Trang 1 Booklet)
+        img, _ = ImagePreprocessor.trim_empty_booklet_half(img)
 
         if save_path:
             os.makedirs(os.path.dirname(os.path.abspath(save_path)), exist_ok=True)

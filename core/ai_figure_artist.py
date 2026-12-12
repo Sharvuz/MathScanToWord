@@ -33,6 +33,22 @@ class AIGeometryArtist:
         "tiếp tuyến", "dây cung", "cung tròn", "hình học", "vectơ", "vector"
     ]
 
+    MULTI_PANEL_RE = re.compile(
+        r'\bhình\s*(?:[1-6]|[a-d])(?![a-zà-ỹ])|\([a-d]\)|\b(?:bốn|4|ba|3)\s+hình\b|'
+        r'các\s+hình\s+(?:sau|bên\s+dưới)|trong\s+các\s+hình|miếng\s+bìa|tấm\s+bìa|gấp\s+lại',
+        re.IGNORECASE
+    )
+
+    NON_REDRAW_ILLUSTRATION_TERMS = [
+        "chân dung", "tổng thống", "núi rushmore", "phong cảnh", "bản đồ", "ảnh chụp", "bức ảnh",
+        "giếng trời", "kim tự tháp", "louvre", "mái nhà", "ngôi nhà", "tòa nhà", "chiếc thang", "cái thang",
+        "cánh buồm", "thuyền", "tàu ", "máy bay", "xe cứu hỏa", "chiếc xe", "cây cầu", "bánh ít", "bánh chưng",
+        "lều trại", "cái lều", "điện thoại", "màn hình", "con diều", "thả diều", "cây bị", "bóng nắng",
+        "hải đăng", "ngọn tháp", "tháp nghiêng", "ao cá", "trồng rau", "khu vườn", "mảnh vườn", "mảnh đất",
+        "miếng đất", "lối đi", "bể bơi", "hồ bơi", "bồn hoa", "xây nhà", "mặt bằng", "biển báo",
+        "đồng hồ", "bánh xe", "hộp quà", "đèn lồng", "lồng đèn", "quả bóng"
+    ]
+
     DANGEROUS_MODULES = {
         'os', 'sys', 'subprocess', 'shutil', 'requests', 'urllib', 'socket',
         'http', 'builtins', '__builtin__', 'importlib', 'ctypes', 'threading',
@@ -94,16 +110,151 @@ class AIGeometryArtist:
         except Exception:
             return False
 
+    @staticmethod
+    def extract_local_figure_context(full_markdown: str, fig_id: str, before_chars: int = 380, after_chars: int = 180) -> str:
+        """
+        Trích xuất đúng đoạn văn bản câu hỏi sở hữu thẻ [HINH_X], tự động cắt tại ranh giới
+        Câu/Bài liền trước và liền sau để tuyệt đối không bị nhiễm từ khóa (như 'Hình 1..4', 'tam giác')
+        từ câu hỏi khác nằm trên hoặc dưới.
+        """
+        if not full_markdown:
+            return ""
+        tag = f"[{fig_id}]"
+        pos = full_markdown.find(tag)
+        if pos < 0:
+            return full_markdown[:380]
+
+        before_slice = full_markdown[max(0, pos - before_chars):pos]
+        # Tìm vị trí mở đầu Câu / Bài gần nhất trước [HINH_X]
+        q_starts = list(re.finditer(r'(?:^|\n)\s*(?:\*\*)?(?:Câu|Bài|Ví dụ)\s+\d+', before_slice, flags=re.IGNORECASE))
+        if q_starts:
+            before_slice = before_slice[q_starts[-1].start():]
+
+        after_slice = full_markdown[pos + len(tag):min(len(full_markdown), pos + len(tag) + after_chars)]
+        q_next = re.search(r'(?:^|\n)\s*(?:\*\*)?(?:Câu|Bài|Ví dụ)\s+\d+', after_slice, flags=re.IGNORECASE)
+        if q_next:
+            after_slice = after_slice[:q_next.start()]
+
+        return f"{before_slice} {after_slice}".strip()
+
+    @classmethod
+    def is_figure_already_crisp(cls, image_path: str) -> Tuple[bool, str]:
+        """
+        Đánh giá khách quan bằng thị giác máy tính xem hình cắt đã RÕ NÉT, SẠCH ĐẸP SẴN hay chưa:
+        - Nền trắng tinh khiết cao (>= 74% pixel >= 245) và rất ít nhiễu hạt xám lấm tấm (< 4.2% ở vùng 195..242).
+        - Kích thước đủ lớn, độ tương phản nét vẽ cao hoặc đã là hình vector màu chuẩn (xanh/đỏ/đen sắc cạnh).
+        Nếu đã nét đẹp sẵn -> Giữ nguyên 100% độ chính xác bản gốc, tiết kiệm hoàn toàn thời gian gọi AI vẽ lại!
+        """
+        if not image_path or not os.path.exists(image_path):
+            return False, "Không tìm thấy ảnh"
+        try:
+            import cv2
+            import numpy as np
+            with Image.open(image_path) as pil_im:
+                rgb = np.array(pil_im.convert("RGB"))
+            cv_bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+            h, w = cv_bgr.shape[:2]
+
+            # Hình quá bé (ví dụ crop từ ảnh chụp điện thoại độ phân giải thấp < 145px) -> nên để AI vẽ lại 300 DPI
+            if min(h, w) < 145 or max(h, w) < 195:
+                return False, f"Độ phân giải nhỏ ({w}x{h}px)"
+
+            gray = cv2.cvtColor(cv_bgr, cv2.COLOR_BGR2GRAY)
+            pure_white_ratio = float(np.mean(gray >= 245))
+            mid_noise_ratio = float(np.mean((gray >= 198) & (gray < 243)))
+            dark_ink_ratio = float(np.mean(gray < 165))
+
+            if pure_white_ratio < 0.72 or mid_noise_ratio > 0.045 or dark_ink_ratio < 0.004:
+                return False, "Nền chưa tinh khiết hoặc có nhiễu scan"
+
+            # Đo độ sắc cạnh của nét vẽ (Sobel gradient tại biên nét mực)
+            gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+            grad = np.sqrt(gx * gx + gy * gy)
+            edge_zone = (gray < 235) & (grad > 25.0)
+            if int(np.sum(edge_zone)) < 60:
+                return False, "Ít cạnh sắc nét"
+
+            p90_grad = float(np.percentile(grad[edge_zone], 90))
+
+            # Kiểm tra thêm nếu là hình vector màu kỹ thuật số (nét xanh navy, xanh lá, chấm đỏ...)
+            hsv = cv2.cvtColor(cv_bgr, cv2.COLOR_BGR2HSV)
+            clean_color_strokes = float(np.mean((hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 50) & (hsv[:, :, 2] <= 235)))
+
+            if p90_grad >= 210.0 or (clean_color_strokes >= 0.008 and p90_grad >= 155.0):
+                return True, f"Hình gốc đã rõ nét đẹp sẵn ({w}x{h}px, nền sạch {pure_white_ratio*100:.0f}%)"
+
+            return False, f"Độ sắc nét trung bình (grad={p90_grad:.0f})"
+        except Exception as e:
+            return False, str(e)
+
+    @classmethod
+    def should_redraw_figure(
+        cls,
+        image_path: str,
+        description: str = "",
+        context_text: str = "",
+        raw_unpolished_is_crisp: Optional[Tuple[bool, str]] = None
+    ) -> Tuple[bool, str]:
+        """
+        Bộ cổng quyết định thông minh (Smart Figure Quality Gate):
+        Chỉ gọi AI vẽ lại khi hình thực sự là hình học phẳng/không gian/đồ thị bị mờ, nghiêng hoặc độ phân giải thấp.
+        Tự động GIỮ NGUYÊN (không vẽ lại) khi:
+        1. Là ảnh chụp thực tế / tranh minh họa màu (giếng trời, Louvre, cánh buồm, thả diều...).
+        2. Là cụm nhiều hình trắc nghiệm (Hình 1, Hình 2, Hình 3, Hình 4 / a, b, c, d / hình trải phẳng).
+        3. Là sơ đồ thực tế tô miền / mặt bằng (lối đi khu vườn, ao cá, trồng rau, bể bơi, mảnh đất).
+        4. Hình gốc trong PDF/ảnh ĐÃ RÕ NÉT ĐẸP SẴN!
+        """
+        desc_low = (description or "").lower()
+        ctx_low = (context_text or "").lower()
+        combined = f"{desc_low} {ctx_low}"
+
+        # 1. Kiểm tra ảnh chụp màu / tranh minh họa bằng OpenCV
+        if image_path and os.path.exists(image_path):
+            try:
+                import cv2
+                import numpy as np
+                from core.image_cropper import ImageCropper
+                with Image.open(image_path) as pil_im:
+                    w, h = pil_im.size
+                    cv_bgr = cv2.cvtColor(np.array(pil_im.convert("RGB")), cv2.COLOR_RGB2BGR)
+                if ImageCropper.is_photo_or_rich_illustration(cv_bgr):
+                    return False, "Ảnh chụp / minh họa màu thực tế — giữ nguyên ảnh gốc"
+                # Khung quá ngang (w/h >= 2.35) thường là dải 3-4 hình phương án A, B, C, D đặt cạnh nhau
+                if h > 0 and (w / float(h)) >= 2.35:
+                    return False, "Tổ hợp nhiều hình trải ngang — giữ nguyên bố cục gốc"
+            except Exception:
+                pass
+
+        # 2. Kiểm tra cụm nhiều hình lựa chọn (Hình 1..4, Hình a..d) với ranh giới từ chính xác
+        if cls.MULTI_PANEL_RE.search(combined):
+            return False, "Cụm nhiều hình phương án (Hình 1..4) — giữ nguyên bố cục gốc"
+
+        # 3. Kiểm tra bài toán thực tế có tranh vẽ / sơ đồ mặt bằng tô miền (ao cá, lối đi, bể bơi, giếng trời...)
+        if any(term in combined for term in cls.NON_REDRAW_ILLUSTRATION_TERMS):
+            return False, "Hình minh họa thực tế / sơ đồ mặt bằng — giữ nguyên hình đã làm sạch"
+
+        # 4. Kiểm tra hình gốc đã rõ nét đẹp sẵn hay chưa
+        crisp_ok, crisp_reason = raw_unpolished_is_crisp if raw_unpolished_is_crisp is not None else cls.is_figure_already_crisp(image_path)
+        if crisp_ok:
+            return False, crisp_reason
+
+        # 5. Kiểm tra có phải hình học / đồ thị cần tái tạo vector hay không
+        if not any(kw in combined for kw in cls.GEOMETRY_KEYWORDS):
+            return False, "Không phải hình học/đồ thị cần vẽ lại"
+
+        return True, "Hình học scan/chụp cần AI tái tạo vector 300 DPI"
+
     @classmethod
     def is_likely_geometry(cls, description: str = "", context_text: str = "") -> bool:
         """
         Xác định xem hình vẽ có phải là hình học (cần vẽ lại) hay là ảnh chụp minh họa đời thực.
         """
         combined = f"{description} {context_text}".lower()
-        # Tránh các ảnh minh họa đời thực thuần túy như tranh chân dung, tượng đài, phong cảnh
-        if any(term in combined for term in ["chân dung", "tổng thống", "núi rushmore", "phong cảnh", "bản đồ địa lý"]):
+        if cls.MULTI_PANEL_RE.search(combined):
             return False
-        
+        if any(term in combined for term in cls.NON_REDRAW_ILLUSTRATION_TERMS):
+            return False
         return any(kw in combined for kw in cls.GEOMETRY_KEYWORDS)
 
     @classmethod
@@ -232,20 +383,24 @@ class AIGeometryArtist:
                     non_thought_texts = [p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
                     text_content = "".join(non_thought_texts) if non_thought_texts else "".join(p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text"))
 
-                    code_match = re.search(r"```python(.*?)```", text_content, re.DOTALL)
-                    python_code = code_match.group(1).strip() if code_match else text_content.strip()
+                    code_blocks = re.findall(r"```(?:python)?\s*(.*?)```", text_content, re.DOTALL)
+                    if code_blocks:
+                        # Ưu tiên khối code chứa matplotlib / plt
+                        mpl_blocks = [b.strip() for b in code_blocks if "matplotlib" in b or "plt." in b]
+                        python_code = mpl_blocks[0] if mpl_blocks else code_blocks[0].strip()
+                    else:
+                        python_code = re.sub(r"^\s*python\s*\n", "", text_content.strip(), flags=re.IGNORECASE).strip()
 
-                    if not python_code or "matplotlib" not in python_code:
+                    if not python_code or ("matplotlib" not in python_code and "plt." not in python_code):
                         continue
 
-                    # Thay thế đường dẫn lưu file đích
-                    norm_out_path = os.path.abspath(output_path).replace("\\", "/")
-                    if "TARGET_OUTPUT_PATH" in python_code:
-                        python_code = python_code.replace("TARGET_OUTPUT_PATH", norm_out_path)
-                    else:
+                    # Chuẩn hóa TARGET_OUTPUT_PATH: hỗ trợ an toàn CẢ KHI AI viết có dấu nháy ('TARGET_OUTPUT_PATH')
+                    # LẪN KHI AI viết biến trần không dấu nháy (plt.savefig(TARGET_OUTPUT_PATH))!
+                    python_code = re.sub(r"['\"]TARGET_OUTPUT_PATH['\"]", "TARGET_OUTPUT_PATH", python_code)
+                    if "TARGET_OUTPUT_PATH" not in python_code:
                         python_code = re.sub(
-                            r"plt\.savefig\s*\(\s*['\"][^'\"]+['\"]",
-                            f"plt.savefig('{norm_out_path}'",
+                            r"(savefig\s*\()\s*['\"][^'\"]+['\"]",
+                            r"\1TARGET_OUTPUT_PATH",
                             python_code
                         )
 
@@ -274,8 +429,10 @@ class AIGeometryArtist:
             logger.warning(f"AI Figure Artist: Đoạn mã bị từ chối thực thi vì lý do an toàn ({reason})")
             return False
 
-        # 2. Bổ sung headless backend Agg và vô hiệu hóa plt.show() để tránh treo GUI
+        # 2. Bổ sung biến hằng TARGET_OUTPUT_PATH, headless backend Agg và vô hiệu hóa plt.show()
+        norm_out_path = os.path.abspath(expected_output_path).replace("\\", "/")
         safe_wrapped_code = (
+            f"TARGET_OUTPUT_PATH = {norm_out_path!r}\n"
             "import matplotlib\n"
             "matplotlib.use('Agg')\n"
             "import matplotlib.pyplot as plt\n"

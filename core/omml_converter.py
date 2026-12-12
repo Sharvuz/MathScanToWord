@@ -170,6 +170,9 @@ class OMMLConverter:
         omml_xml = mathml2omml.convert(mathml_str)
         if not omml_xml:
             return None
+        # Vá lỗi đóng thẻ của thư viện mathml2omml trên các công thức \overrightarrow, \overline, \overbrace
+        omml_xml = omml_xml.replace("</m:groupChr><m:e>", "</m:groupChrPr><m:e>")
+        omml_xml = omml_xml.replace("</groupChr><e>", "</groupChrPr><e>")
         if "xmlns:m=" not in omml_xml:
             omml_xml = omml_xml.replace("<m:oMath>", f'<m:oMath xmlns:m="{cls.OMML_NS}">', 1)
             omml_xml = omml_xml.replace("<oMath>", f'<oMath xmlns="{cls.OMML_NS}">', 1)

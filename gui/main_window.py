@@ -141,31 +141,40 @@ class OCRWorker(QThread):
                         elif "selected" not in f:
                             f["selected"] = not f.get("is_blank", False)
 
-                        # Tự động nạp hoặc bổ sung vẽ lại hình nếu bản cache trước đó chưa kịp vẽ
+                        # Tự động nạp hoặc bổ sung vẽ lại hình nếu bản cache trước đó chưa kịp vẽ (chỉ vẽ khi hình chưa nét đẹp sẵn)
                         if not f.get("is_blank", False) and opts.get("ai_geometry_redraw", True):
-                            cand_redraw = os.path.join(doc_dir, f"page_{p_num:04d}_{f.get('id', 'HINH_1')}_ai_redraw.png")
+                            fig_id_c = f.get("id", "HINH_1")
+                            cand_redraw = os.path.join(doc_dir, f"page_{p_num:04d}_{fig_id_c}_ai_redraw.png")
                             if os.path.exists(cand_redraw):
                                 f["redraw_path"] = cand_redraw
                                 f["cropped_path"] = cand_redraw
-                            elif not f.get("redraw_path"):
+                            elif not f.get("redraw_path") and not f.get("skip_redraw_checked"):
                                 desc = f.get("description", "")
                                 from core.ai_figure_artist import AIGeometryArtist
-                                if AIGeometryArtist.is_likely_geometry(desc, context_text=p_text):
-                                    self.log_signal.emit(f"[Trang {p_num}] ✨ Đang bổ sung vẽ lại hình [{f.get('id')}] từ cache...", "info")
+                                local_ctx = AIGeometryArtist.extract_local_figure_context(p_text, fig_id_c)
+                                src_fig_path = f.get("original_path") or f.get("cropped_path")
+                                need_rd, rd_reason = AIGeometryArtist.should_redraw_figure(
+                                    src_fig_path, description=desc, context_text=local_ctx
+                                )
+                                f["skip_redraw_checked"] = True
+                                if need_rd:
+                                    self.log_signal.emit(f"[Trang {p_num}] ✨ Đang bổ sung vẽ lại hình [{fig_id_c}] từ cache...", "info")
                                     rd_res = AIGeometryArtist.redraw_figure(
-                                        image_path=f.get("original_path") or f.get("cropped_path"),
+                                        image_path=src_fig_path,
                                         output_path=cand_redraw,
                                         api_keys=self.api_keys,
                                         model=self.figure_model,
                                         description=desc,
-                                        context_text=p_text,
+                                        context_text=local_ctx,
                                         timeout_seconds=45,
                                         preferred_key_idx=worker_idx
                                     )
                                     if rd_res and os.path.exists(rd_res):
                                         f["redraw_path"] = rd_res
                                         f["cropped_path"] = rd_res
-                                        self.log_signal.emit(f"[Trang {p_num}] ✅ Đã bổ sung vẽ lại hình [{f.get('id')}] thành công!", "success")
+                                        self.log_signal.emit(f"[Trang {p_num}] ✅ Đã bổ sung vẽ lại hình [{fig_id_c}] thành công!", "success")
+                                else:
+                                    self.log_signal.emit(f"[Trang {p_num}] 💎 [{fig_id_c}] {rd_reason}.", "info")
                 else:
                     if not os.path.exists(page_img_path):
                         if opts.get("enhance_scans", True):
@@ -240,9 +249,10 @@ class OCRWorker(QThread):
                         p_text = resp_data.get("markdown", "")
                         raw_figs = resp_data.get("figures", [])
 
-                    # Cắt các hình minh họa được phát hiện & vẽ lại hình học song song
+                    # Cắt các hình minh họa được phát hiện & chỉ dùng AI vẽ lại khi hình gốc chưa rõ nét đẹp sẵn
                     p_figs = []
                     if opts.get("detect_and_insert_images", True):
+                        from core.ai_figure_artist import AIGeometryArtist
                         redraw_jobs = []
                         for f_idx, fig in enumerate(raw_figs, 1):
                             fig_id = fig.get("id", f"HINH_{f_idx}")
@@ -250,10 +260,19 @@ class OCRWorker(QThread):
                             crop_filename = f"page_{p_num:04d}_{fig_id}.png"
                             crop_path = os.path.join(doc_dir, crop_filename)
 
-                            crop_path, refined_box = ImageCropper.crop_figure(page_img, box, crop_path, auto_refine=True)
+                            # Cắt thô trước để đo chính xác độ sắc nét gốc, sau đó mới làm sạch nền giấy cho hình cắt
+                            crop_path, refined_box = ImageCropper.crop_figure(
+                                page_img, box, crop_path, auto_refine=True, polish=False
+                            )
+                            raw_crisp_eval = AIGeometryArtist.is_figure_already_crisp(crop_path)
+                            ImageCropper.polish_cropped_figure(crop_path)
+
                             is_blank, reject_reason = ImageCropper.is_blank_or_noise(crop_path)
                             if is_blank:
                                 self.log_signal.emit(f"[Trang {p_num}] 🗑 Đã lọc hình rác/trắng [{fig_id}] ({reject_reason})", "warning")
+
+                            desc = fig.get("description", "")
+                            local_ctx = AIGeometryArtist.extract_local_figure_context(p_text, fig_id)
 
                             fig_item = {
                                 "id": fig_id,
@@ -263,26 +282,31 @@ class OCRWorker(QThread):
                                 "cropped_path": crop_path,
                                 "original_path": crop_path,
                                 "redraw_path": None,
-                                "description": fig.get("description", ""),
-                                "context_text": p_text[:400],
+                                "description": desc,
+                                "context_text": local_ctx,
                                 "display_num": 0,
                                 "selected": not is_blank,
                                 "is_blank": is_blank,
-                                "reject_reason": reject_reason
+                                "reject_reason": reject_reason,
+                                "skip_redraw_checked": True
                             }
                             p_figs.append(fig_item)
 
                             if not is_blank and opts.get("ai_geometry_redraw", True):
-                                desc = fig.get("description", "")
-                                from core.ai_figure_artist import AIGeometryArtist
-                                if AIGeometryArtist.is_likely_geometry(desc, context_text=p_text):
-                                    redraw_jobs.append((f_idx, fig_item, crop_path, desc))
+                                need_redraw, gate_reason = AIGeometryArtist.should_redraw_figure(
+                                    crop_path,
+                                    description=desc,
+                                    context_text=local_ctx,
+                                    raw_unpolished_is_crisp=raw_crisp_eval
+                                )
+                                if need_redraw:
+                                    redraw_jobs.append((f_idx, fig_item, crop_path, desc, local_ctx))
+                                else:
+                                    self.log_signal.emit(f"[Trang {p_num}] 💎 [{fig_id}] {gate_reason}.", "info")
 
                         if redraw_jobs:
-                            from core.ai_figure_artist import AIGeometryArtist
-
                             def _redraw_one(job):
-                                f_idx_j, f_item_j, src_path_j, desc_j = job
+                                f_idx_j, f_item_j, src_path_j, desc_j, ctx_j = job
                                 fig_id_j = f_item_j["id"]
                                 self.log_signal.emit(f"[Trang {p_num}] ✨ Đang dùng AI ({self.figure_model}) vẽ lại hình học [{fig_id_j}]...", "info")
                                 target_redraw = os.path.join(doc_dir, f"page_{p_num:04d}_{fig_id_j}_ai_redraw.png")
@@ -292,7 +316,7 @@ class OCRWorker(QThread):
                                     api_keys=self.api_keys,
                                     model=self.figure_model,
                                     description=desc_j,
-                                    context_text=p_text,
+                                    context_text=ctx_j,
                                     timeout_seconds=45,
                                     preferred_key_idx=worker_idx + f_idx_j - 1
                                 )
@@ -301,7 +325,7 @@ class OCRWorker(QThread):
                                     f_item_j["cropped_path"] = rd_res
                                     self.log_signal.emit(f"[Trang {p_num}] ✅ Đã vẽ lại hình học [{fig_id_j}] thành công (vector 300 DPI)!", "success")
                                 else:
-                                    self.log_signal.emit(f"[Trang {p_num}] ℹ️ Giữ nguyên ảnh scan đã làm nét cho [{fig_id_j}].", "info")
+                                    self.log_signal.emit(f"[Trang {p_num}] ℹ️ Giữ nguyên ảnh cắt đã làm sạch cho [{fig_id_j}].", "info")
 
                             fig_workers = min(3, len(redraw_jobs), max(1, len(self.api_keys)))
                             with ThreadPoolExecutor(max_workers=fig_workers) as fig_ex:
@@ -735,7 +759,7 @@ class MainWindow(QMainWindow):
         self.chk_toggle_tex.setChecked(opts.get("toggle_tex", False))
         self.chk_enhance_scans = QCheckBox("Tẩy trắng nền, khử bóng đen & xoay thẳng trang 300 DPI (OpenCV)")
         self.chk_enhance_scans.setChecked(opts.get("enhance_scans", True))
-        self.chk_remove_stamps = QCheckBox("🧹 Khử con dấu mộc đỏ trường học & cắt viền đen máy photocopy")
+        self.chk_remove_stamps = QCheckBox("🧹 Tự động xóa Watermark PDF, dấu mộc đỏ & tách nền bàn ảnh chụp")
         self.chk_remove_stamps.setChecked(opts.get("remove_stamps", True))
         self.chk_auto_columns = QCheckBox("Tự động bóc tách trang in 2 cột (Sách scan / Đề thi 2 cột)")
         self.chk_auto_columns.setChecked(opts.get("auto_detect_columns", True))
@@ -771,7 +795,7 @@ class MainWindow(QMainWindow):
 
         self.chk_detect_images = QCheckBox("Tự động nhận diện và cắt hình minh họa vào Word")
         self.chk_detect_images.setChecked(opts.get("detect_and_insert_images", True))
-        self.chk_ai_redraw = QCheckBox("✨ Tự động vẽ lại hình học trực diện & siêu nét (AI Geometry Artist)")
+        self.chk_ai_redraw = QCheckBox("✨ AI vẽ lại hình mờ/nghiêng (Giữ nguyên nếu hình gốc đã nét đẹp)")
         self.chk_ai_redraw.setChecked(opts.get("ai_geometry_redraw", True))
         self.chk_smart_layout = QCheckBox("Bố cục thông minh: Đặt hình bên phải câu hỏi (Smart Fluid Layout)")
         self.chk_smart_layout.setChecked(opts.get("smart_layout", True))

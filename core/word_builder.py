@@ -433,6 +433,7 @@ class WordBuilder:
             return None
 
         options = []
+        raw_opt_items = []
         for k in range(4):
             st = matches[k].start()
             en = matches[k+1].start() if k < 3 else len(full_text)
@@ -441,6 +442,15 @@ class WordBuilder:
             opt_str = re.sub(r'(\$\\quad\$|\\quad|\\qquad|\t|\s)+$', '', opt_str).strip()
             # Check if this option is underlined (e.g. McMix correct answer)
             is_under = bool(re.search(r'<u>|\\underline\{', opt_str[:25]))
+            raw_opt_items.append((opt_str, is_under))
+
+        # Nếu >= 2 phương án trong cùng 1 câu đều bị gạch chân (do học sinh khoanh nháp nhiều đáp án trên đề giấy),
+        # tự động hủy gạch chân cả 4 phương án để đề Word sạch đẹp chuẩn mực
+        under_total = sum(1 for _, u in raw_opt_items if u)
+        allow_under = (under_total == 1)
+
+        for opt_str, is_under in raw_opt_items:
+            is_under = is_under and allow_under
             pref = re.match(r'^(?:[-*•]\s+)?(?:\*\*|\*)?(?:<u>|\\underline\{)?(?:\()?([A-D])[\.:\)](?:</u>|\})?(?:\*\*|\*)?\s*', opt_str)
             if pref:
                 let = pref.group(1)
@@ -920,8 +930,8 @@ class WordBuilder:
                         is_under = True
                         val = un_m.group(1)
 
-                    # Strip any stray HTML tags so they never appear literally in Word
-                    val = re.sub(r'</?(?:u|b|i|strong|em|br\s*/?)>', '', val)
+                    # Strip any stray HTML tags (including tags with attributes like <p align="right">) so they never appear literally in Word
+                    val = re.sub(r'</?[a-zA-Z][a-zA-Z0-9]*(?:\s+[^>]*)?>', '', val)
                     if not val:
                         continue
 

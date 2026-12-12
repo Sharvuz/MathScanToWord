@@ -14,8 +14,31 @@ class LatexFormatter:
         if not text:
             return ""
 
-        # Normalize line endings
+        # Normalize line endings & heal double-escaped literal \n from JSON responses
         text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if "\\n" in text:
+            latex_n_cmds = (
+                r'neq|ne|not|notin|nu|nabla|neg|natural|newline|normalsize|nonumber|ni|'
+                r'nmid|nparallel|nless|ngtr|nleq|ngeq|nleqslant|ngeqslant|nsubseteq|nsupseteq|'
+                r'nsim|ncong|nvdash|nvDash|ntriangleleft|ntriangleright|noindent|newpage|nobreakspace'
+            )
+            text = re.sub(rf'(?<!\\)\\n(?!(?:{latex_n_cmds})\b)', '\n', text)
+
+        # Strip HTML layout wrappers like <p align="right">...</p>, <div>, <span> while keeping <u> and <br>
+        text = re.sub(r'</?(?:p|div|span|center|font)(?:\s+[^>]*)?>', ' ', text, flags=re.IGNORECASE)
+
+        # Strip standalone website watermark domain lines (e.g. VIETMATHS.NET, TOANMATH.COM) & bare footer page numbers
+        cleaned_wm_lines = []
+        raw_lines = text.split("\n")
+        for idx_l, raw_l in enumerate(raw_lines):
+            st_l = raw_l.strip()
+            if re.match(r'^(?:\*\*)?(?:https?://)?(?:www\.)?[a-z0-9\-]{3,}\.(?:net|com|vn|org|edu\.vn)(?:\*\*)?$', st_l, flags=re.IGNORECASE):
+                continue
+            # Bỏ số trang đứng lẻ một mình ở dòng cuối cùng của trang (vd: '26' hoặc 'Trang 26')
+            if idx_l >= len(raw_lines) - 2 and re.match(r'^(?:(?:TRANG|Trang)\s+\d+|\d{1,3})$', st_l):
+                continue
+            cleaned_wm_lines.append(raw_l)
+        text = "\n".join(cleaned_wm_lines)
 
         # Heal control characters caused by unescaped JSON LaTeX strings:
         # \x09 (tab) -> \text, \times, \theta, \tan, etc.

@@ -100,10 +100,8 @@ class ImagePreprocessor:
     @classmethod
     def remove_color_stamps_and_watermarks(cls, cv_img: np.ndarray) -> np.ndarray:
         """
-        Khử con dấu đỏ trường học ("ĐỀ CHÍNH THỨC") đè lên chữ toán học, nhưng CẨN TRỌNG
-        giữ lại các đường đồ thị/hình vẽ màu xanh dương hoặc xanh lá!
-        Chỉ lọc dải màu ĐỎ / HỒNG ĐỎ của mực dấu (Hue 0..14 hoặc 165..180 trong OpenCV HSV)
-        có độ sáng trung bình-cao (V > 85) để không ăn lẹm vào nét chữ đen (V <= 85) nằm bên dưới dấu.
+        Khử con dấu đỏ trường học ("ĐỀ CHÍNH THỨC") và watermark màu cam/hồng nhạt đè lên chữ toán học,
+        nhưng CẨN TRỌNG giữ lại các đường đồ thị/hình vẽ màu xanh dương, xanh lá hoặc nét đậm!
         """
         if len(cv_img.shape) != 3:
             return cv_img
@@ -111,26 +109,168 @@ class ImagePreprocessor:
         hsv = cv2.cvtColor(cv_img, cv2.COLOR_BGR2HSV)
         h_ch, s_ch, v_ch = cv2.split(hsv)
 
-        # Chỉ bắt dải màu Đỏ / Cam-Đỏ / Hồng-Đỏ của con dấu mộc đỏ (tránh xóa nhầm đồ thị màu xanh!)
-        is_red_hue = (h_ch <= 14) | (h_ch >= 165)
-        is_saturated = s_ch >= 65
-        is_not_black_ink = v_ch > 85
+        # 1. Mực con dấu mộc đỏ / hồng đỏ (Hue 0..16 hoặc 163..180) có độ sáng > 85 (bảo vệ chữ đen V <= 85 bên dưới)
+        is_red_hue = (h_ch <= 16) | (h_ch >= 163)
+        red_stamp_mask = is_red_hue & (s_ch >= 58) & (v_ch > 85)
 
-        red_stamp_mask = is_red_hue & is_saturated & is_not_black_ink
-        if not np.any(red_stamp_mask):
+        # 2. Watermark chìm màu cam phấn / hồng phấn / vàng nhạt rất sáng trên nền giấy (V >= 205, S vừa phải 18..115)
+        is_warm_pastel_wm = ((h_ch <= 28) | (h_ch >= 155)) & (s_ch >= 18) & (s_ch <= 115) & (v_ch >= 205)
+
+        combined_mask = red_stamp_mask | is_warm_pastel_wm
+        if not np.any(combined_mask):
             return cv_img
 
         out = cv_img.copy()
-        # Thay vùng mực dấu đỏ bằng nền giấy sáng tự nhiên
-        out[red_stamp_mask] = (252, 252, 252)
+        out[combined_mask] = (254, 254, 254)
         return out
+
+    @classmethod
+    def clean_digital_pdf_watermarks(cls, page, cv_img: np.ndarray, zoom: float) -> Tuple[np.ndarray, bool]:
+        """
+        Nhận diện & xóa chính xác watermark trên trang PDF điện tử (Vector/Digital PDF) mà KHÔNG làm mờ chữ
+        vector hay ảnh hưởng đến hình khối 3D tô màu / ảnh chụp minh họa trong đề:
+        1. Xóa dòng chữ tên miền / website quảng cáo ở lề trên/dưới (vd: VIETMATHS.NET, *.com, *.net, *.vn)
+           hoặc dòng chữ watermark xoay chéo ngang trang.
+        2. Xóa các nhóm đối tượng đồ họa vector bán trong suốt (fill_opacity < 0.88) hoặc màu phấn nhạt
+           trải chéo trên diện rộng trang giấy, đồng thời khôi phục độ đen sắc nét cho chữ toán nằm bên dưới.
+        """
+        if len(cv_img.shape) != 3:
+            return cv_img, False
+
+        out = cv_img.copy()
+        changed = False
+        ph, pw = out.shape[:2]
+        rect = page.rect
+        page_w = max(1.0, float(rect.width))
+        page_h = max(1.0, float(rect.height))
+
+        domain_terms = (
+            ".net", ".com", ".vn", ".org", "http://", "https://", "www.",
+            "vietmaths", "toanmath", "thuvienhoclieu", "tailieutoan", "loigiaihay", "vietjack"
+        )
+
+        # A. Quét text spans tìm tên miền lề trang & chữ watermark xoay nghiêng
+        try:
+            tdict = page.get_text("dict")
+            for b in tdict.get("blocks", []):
+                if b.get("type") != 0:
+                    continue
+                for line in b.get("lines", []):
+                    dir_v = line.get("dir", (1.0, 0.0))
+                    lbbox = line.get("bbox", (0, 0, 0, 0))
+                    spans = line.get("spans", [])
+                    ltxt = "".join(s.get("text", "") for s in spans).strip()
+                    if not ltxt:
+                        continue
+                    low_txt = ltxt.lower()
+                    is_margin = (lbbox[3] < page_h * 0.075) or (lbbox[1] > page_h * 0.925)
+                    is_domain = any(term in low_txt for term in domain_terms)
+                    max_font_sz = max((float(s.get("size", 0)) for s in spans), default=0.0)
+                    has_light_color = any(s.get("color", 0) not in (0, 0x000000) for s in spans)
+                    is_diagonal_wm = abs(float(dir_v[1])) > 0.18 and (
+                        max_font_sz >= 18.0 or is_domain or has_light_color
+                    )
+
+                    if (is_margin and is_domain and len(ltxt) <= 60) or is_diagonal_wm:
+                        x0 = max(0, int(lbbox[0] * zoom) - 3)
+                        y0 = max(0, int(lbbox[1] * zoom) - 3)
+                        x1 = min(pw, int(np.ceil(lbbox[2] * zoom)) + 3)
+                        y1 = min(ph, int(np.ceil(lbbox[3] * zoom)) + 3)
+                        roi = out[y0:y1, x0:x1]
+                        if roi.size > 0:
+                            if is_margin and not is_diagonal_wm:
+                                out[y0:y1, x0:x1] = (255, 255, 255)
+                            else:
+                                roi_gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+                                roi[roi_gray > 105] = (255, 255, 255)
+                            changed = True
+        except Exception:
+            pass
+
+        # B. Quét vector drawings tìm chữ/logo watermark chìm bán trong suốt trải rộng trên trang
+        try:
+            drawings = page.get_drawings()
+            color_groups = {}
+            for d in drawings:
+                fc = d.get("fill")
+                fo = d.get("fill_opacity")
+                drect = d.get("rect")
+                if not fc or not drect or len(fc) != 3:
+                    continue
+                max_c = max(fc)
+                min_c = min(fc)
+                is_translucent = (fo is not None and 0.02 < fo < 0.88)
+                is_pastel = (max_c >= 0.78 and min_c >= 0.30 and (max_c - min_c) >= 0.08 and d.get("color") is None)
+                is_light_gray_wm = (fo is not None and fo < 0.85 and min_c >= 0.50) or (
+                    max_c >= 0.72 and min_c >= 0.72 and (max_c - min_c) < 0.05 and d.get("color") is None
+                )
+                if is_translucent or is_pastel or is_light_gray_wm:
+                    key = (
+                        round(float(fc[0]), 2),
+                        round(float(fc[1]), 2),
+                        round(float(fc[2]), 2),
+                        round(float(fo) if fo is not None else 1.0, 2)
+                    )
+                    color_groups.setdefault(key, []).append(drect)
+
+            for key, rects in color_groups.items():
+                ux0 = min(r.x0 for r in rects)
+                uy0 = min(r.y0 for r in rects)
+                ux1 = max(r.x1 for r in rects)
+                uy1 = max(r.y1 for r in rects)
+                span_w = (ux1 - ux0) / page_w
+                span_h = (uy1 - uy0) / page_h
+
+                # Chỉ xóa khi nhóm watermark trải rộng trên trang (bảo vệ tuyệt đối hình học 3D có tô mặt phẳng cục bộ!)
+                if (len(rects) >= 4 and span_w >= 0.28 and span_h >= 0.18) or (span_w >= 0.45 and span_h >= 0.30):
+                    r_f, g_f, b_f, fo_f = key
+                    alpha = fo_f if fo_f < 1.0 else 1.0
+                    exp_r = int((alpha * r_f + (1.0 - alpha) * 1.0) * 255)
+                    exp_g = int((alpha * g_f + (1.0 - alpha) * 1.0) * 255)
+                    exp_b = int((alpha * b_f + (1.0 - alpha) * 1.0) * 255)
+                    target_bgr = np.array([exp_b, exp_g, exp_r], dtype=np.int16)
+
+                    for r in rects:
+                        x0 = max(0, int(r.x0 * zoom) - 4)
+                        y0 = max(0, int(r.y0 * zoom) - 4)
+                        x1 = min(pw, int(np.ceil(r.x1 * zoom)) + 4)
+                        y1 = min(ph, int(np.ceil(r.y1 * zoom)) + 4)
+                        roi = out[y0:y1, x0:x1]
+                        if roi.size == 0:
+                            continue
+                        diff = np.max(np.abs(roi.astype(np.int16) - target_bgr), axis=2)
+                        wm_bg_mask = diff <= 48
+                        if np.any(wm_bg_mask):
+                            roi[wm_bg_mask] = (255, 255, 255)
+                            changed = True
+
+                        # Khôi phục nét mực đen bị lớp watermark bán trong suốt phủ mờ lên trên
+                        if alpha < 0.88:
+                            ink_bgr = np.array(
+                                [int(alpha * b_f * 255), int(alpha * g_f * 255), int(alpha * r_f * 255)],
+                                dtype=np.int16
+                            )
+                            ink_diff = np.max(np.abs(roi.astype(np.int16) - ink_bgr), axis=2)
+                            overlapped_ink = (ink_diff <= 55) & (~wm_bg_mask)
+                            if np.any(overlapped_ink):
+                                roi_f = roi.astype(np.float32)
+                                wm_f = np.array([b_f * 255.0, g_f * 255.0, r_f * 255.0], dtype=np.float32)
+                                restored = np.clip(
+                                    (roi_f - alpha * wm_f) / max(0.15, 1.0 - alpha), 0, 255
+                                ).astype(np.uint8)
+                                roi[overlapped_ink] = restored[overlapped_ink]
+                                changed = True
+        except Exception:
+            pass
+
+        return out, changed
 
     @classmethod
     def whiten_background(cls, cv_img: np.ndarray) -> np.ndarray:
         """
-        Removes shadows, paper yellowing, gutter/spine gradients and uneven illumination.
-        Combines gentle CLAHE + Illumination Division + Soft LUT so faint pencil diagrams,
-        thin fraction bars, and square-root radicals stay unbroken.
+        Tẩy trắng nền giấy ố vàng, bóng đổ điện thoại và làm mờ chữ in mặt sau thấm sang (bleed-through),
+        NHƯNG không dùng CLAHE quá mạnh tránh làm đen đặc các chữ watermark xám chìm (như 'THCS Lạc Long Quân')
+        và vẫn giữ nguyên độ nét của các nhãn số đo mảnh trong hình vẽ.
         """
         is_color = (len(cv_img.shape) == 3)
         if is_color:
@@ -150,50 +290,45 @@ class ImagePreprocessor:
             small_gray = gray
 
         sh, sw = small_gray.shape[:2]
-        k_size = max(25, (min(sh, sw) // 30) | 1)  # must be odd
+        k_size = max(25, (min(sh, sw) // 28) | 1)  # must be odd
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_size, k_size))
 
-        # Morphological closing estimates background surface
+        # Morphological closing estimates local paper illumination surface
         bg_small = cv2.morphologyEx(small_gray, cv2.MORPH_CLOSE, kernel)
         bg_small = cv2.GaussianBlur(bg_small, (k_size, k_size), 0)
 
-        # Upscale background surface back to full resolution
         if scale < 1.0:
             bg = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR)
         else:
             bg = bg_small
 
-        # Illumination division: (gray / bg) * 255
+        # Illumination division: (gray / bg) * 255 -> paper becomes ~245..255 uniformly
         bg = np.maximum(bg, 1)
-        diff = cv2.divide(gray, bg, scale=255.0)
+        norm_div = cv2.divide(gray, bg, scale=255.0)
 
-        # Gentle CLAHE helps recover faint photocopy fractions & superscripts before background clipping
-        clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8))
-        diff = clahe.apply(diff)
-
-        # Dynamic range stretch
-        norm = cv2.normalize(diff, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX)
-
-        # Soft LUT curve: paper background (>=230) -> pure white 255, deep text (<=38) -> 0
-        # Preserves mid-gray faint pencil / thin lines (40..229) cleanly
+        # Balanced tone curve:
+        # - Bleed-through from back side (>= 228) -> pure white 255
+        # - Deep printed text (<= 46) -> crisp black 0
+        # - Mid-high grey diagonal watermarks stay light grey rather than turning pitch black,
+        #   while thin diagram lines & fraction bars stay sharp and legible.
         lut = np.zeros(256, dtype=np.uint8)
         for i in range(256):
-            if i >= 230:
+            if i >= 228:
                 lut[i] = 255
-            elif i <= 38:
+            elif i <= 46:
                 lut[i] = 0
             else:
-                lut[i] = int(((i - 38) / (230 - 38)) * 255)
+                t = (i - 46) / (228.0 - 46.0)
+                lut[i] = int(np.clip(np.power(t, 0.84) * 255.0, 0, 255))
 
-        enhanced_gray = cv2.LUT(norm, lut)
+        enhanced_gray = cv2.LUT(norm_div, lut)
 
         # Subtle unsharp masking for crisp math & geometry
-        blurred = cv2.GaussianBlur(enhanced_gray, (0, 0), 1.6)
-        sharpened = cv2.addWeighted(enhanced_gray, 1.22, blurred, -0.22, 0)
+        blurred = cv2.GaussianBlur(enhanced_gray, (0, 0), 1.25)
+        sharpened = cv2.addWeighted(enhanced_gray, 1.24, blurred, -0.24, 0)
 
         if is_color:
-            # Lọc giảm độ bão hòa màu ở vùng nền giấy đã được tẩy trắng để không còn vệt ố vàng
-            white_bg_mask = sharpened >= 248
+            white_bg_mask = sharpened >= 242
             a_clean = a.copy()
             b_clean = b.copy()
             a_clean[white_bg_mask] = 128
@@ -493,42 +628,170 @@ class ImagePreprocessor:
         return warped
 
     @classmethod
+    def trim_empty_booklet_half(cls, pil_img: Image.Image) -> Tuple[Image.Image, bool]:
+        """
+        Tự động phát hiện trang PDF khổ ngang dạng Booklet (2 trang ghép ngang A3/A4 ngang)
+        nhưng một nửa trang (trái hoặc phải) hoàn toàn trống trắng (ví dụ Trang bìa/Trang 1 Booklet).
+        Tự động cắt bỏ nửa trắng rỗng để giữ trọn độ phân giải sắc nét cho nửa trang có đề thi.
+        """
+        w, h = pil_img.size
+        if w < int(h * 1.22) or w < 600 or h < 400:
+            return pil_img, False
+
+        gray = np.array(pil_img.convert("L"))
+        # Bỏ qua 5% mép sát biên để không bị nhiễu bởi đường kẻ khung nếu có
+        my0, my1 = int(h * 0.05), int(h * 0.95)
+        left_half = gray[my0:my1, int(w * 0.03):int(w * 0.47)]
+        right_half = gray[my0:my1, int(w * 0.53):int(w * 0.97)]
+
+        left_ink = float(np.mean(left_half < 210))
+        right_ink = float(np.mean(right_half < 210))
+
+        # Một bên gần như trắng tinh (< 0.12% mực) và bên kia có nội dung đề thi rõ ràng (> 0.8% mực)
+        if left_ink < 0.0012 and right_ink >= 0.008:
+            cut_x = max(0, int(w * 0.485))
+            return pil_img.crop((cut_x, 0, w, h)), True
+        if right_ink < 0.0012 and left_ink >= 0.008:
+            cut_x = min(w, int(w * 0.515))
+            return pil_img.crop((0, 0, cut_x, h)), True
+
+        return pil_img, False
+
+    @classmethod
     def detect_and_dewarp_page(cls, cv_img: np.ndarray) -> Tuple[bool, np.ndarray]:
+        """
+        Tách trang giấy đề thi trắng chụp trên mặt bàn tối / có vật dụng xung quanh (vở, bút, hộp bút, ngón tay):
+        1. Kiểm tra độ tương phản giữa biên ảnh và vùng trung tâm để chỉ kích hoạt khi thực sự có nền bàn ngoài giấy.
+        2. Phân vùng mặt giấy trắng liên thông, lấp kín chữ/bóng râm nội bộ và dùng MORPH_OPEN + lọc tỉ lệ hàng/cột
+           để cắt đứt cầu phản quang nối sang quyển vở hoặc vật thể lân cận.
+        3. Phủ trắng tinh 100% vùng ngoài trang giấy, xoay chỉnh góc nghiêng nhẹ và cắt khung sát mép giấy
+           với khoảng đệm an toàn để KHÔNG BAO GIỜ cắt lẹm vào dòng chữ ở góc giấy bị cong/quăn.
+        """
         h, w = cv_img.shape[:2]
-        target_h = 800
-        scale = target_h / float(h)
+        if h < 200 or w < 200:
+            return False, cv_img
+
+        scale = 800.0 / float(max(h, w))
         if scale < 1.0:
-            small = cv2.resize(cv_img, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            small = cv2.resize(cv_img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
         else:
             small = cv_img.copy()
             scale = 1.0
 
+        sh, sw = small.shape[:2]
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if len(small.shape) == 3 else small.copy()
-        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-        edged = cv2.Canny(blurred, 60, 180)
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
-        closed = cv2.morphologyEx(edged, cv2.MORPH_CLOSE, kernel)
 
-        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        contours = sorted(contours, key=cv2.contourArea, reverse=True)[:5]
+        # So sánh độ sáng viền ngoài 3% với vùng giấy trung tâm
+        b_mask = np.zeros((sh, sw), dtype=bool)
+        bw_px, bh_px = max(4, int(sw * 0.03)), max(4, int(sh * 0.03))
+        b_mask[:bh_px, :] = True
+        b_mask[-bh_px:, :] = True
+        b_mask[:, :bw_px] = True
+        b_mask[:, -bw_px:] = True
+        border_pixels = gray[b_mask]
 
-        total_area = small.shape[0] * small.shape[1]
-        for c in contours:
-            area = cv2.contourArea(c)
-            if area < total_area * 0.35 or area > total_area * 0.98:
+        center_roi = gray[int(sh * 0.25):int(sh * 0.75), int(sw * 0.25):int(sw * 0.75)]
+        paper_bright = float(np.percentile(center_roi, 82))
+        border_med = float(np.median(border_pixels))
+        dark_border_ratio = float(np.mean(border_pixels < (paper_bright - 38)))
+
+        # Nếu ảnh vốn đã là trang tài liệu nền sáng (không có mặt bàn tối bao quanh) -> giữ nguyên
+        if dark_border_ratio < 0.25 and border_med > paper_bright - 30:
+            return False, cv_img
+
+        blur = cv2.GaussianBlur(gray, (5, 5), 0)
+        otsu_t, _ = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        t_val = min(float(otsu_t), paper_bright - 62.0)
+        t_val = max(t_val, border_med + 18.0)
+        raw_mask = (blur >= t_val).astype(np.uint8) * 255
+
+        # Lấp đầy toàn bộ chữ đen và bóng râm bên trong từng vùng biên ngoài lớn
+        cnts0, _ = cv2.findContours(raw_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        filled = np.zeros((sh, sw), dtype=np.uint8)
+        min_blob_area = sh * sw * 0.05
+        for c in cnts0:
+            if cv2.contourArea(c) > min_blob_area:
+                cv2.drawContours(filled, [c], -1, 255, cv2.FILLED)
+
+        # Cắt đứt các dải lóa sáng mặt bàn nối trang giấy với quyển vở/vật thể bên cạnh
+        k_open_sz = max(25, (min(sh, sw) // 16) | 1)
+        opened = cv2.morphologyEx(
+            filled, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_open_sz, k_open_sz))
+        )
+
+        nl, lbls, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
+        if nl <= 1:
+            return False, cv_img
+
+        cx_mid, cy_mid = sw // 2, sh // 2
+        best_lbl = -1
+        best_score = -1.0
+        for lbl in range(1, nl):
+            area = float(stats[lbl, cv2.CC_STAT_AREA])
+            if area < sh * sw * 0.20:
                 continue
+            x0, y0 = stats[lbl, cv2.CC_STAT_LEFT], stats[lbl, cv2.CC_STAT_TOP]
+            cw, ch = stats[lbl, cv2.CC_STAT_WIDTH], stats[lbl, cv2.CC_STAT_HEIGHT]
+            has_center = (x0 <= cx_mid <= x0 + cw) and (y0 <= cy_mid <= y0 + ch)
+            score = area * (3.0 if has_center else 0.15)
+            if score > best_score:
+                best_score = score
+                best_lbl = lbl
 
-            peri = cv2.arcLength(c, True)
-            approx = cv2.approxPolyDP(c, 0.025 * peri, True)
+        if best_lbl < 0:
+            return False, cv_img
 
-            if len(approx) == 4:
-                pts = approx.reshape(4, 2) / scale
-                warped = cls.four_point_transform(cv_img, pts)
-                wh, ww = warped.shape[:2]
-                if ww >= 200 and wh >= 200:
-                    return True, warped
+        solid = (lbls == best_lbl).astype(np.uint8) * 255
 
-        return False, cv_img
+        # Cắt tỉa các phần lồi hẹp ở rìa (ví dụ góc quyển vở dính qua vệt lóa < 46% bề rộng/cao trang chính)
+        col_h = np.sum(solid > 0, axis=0)
+        row_w = np.sum(solid > 0, axis=1)
+        pos_cols = col_h[col_h > 0]
+        pos_rows = row_w[row_w > 0]
+        if len(pos_cols) > 0 and len(pos_rows) > 0:
+            med_h = float(np.percentile(pos_cols, 65))
+            med_w = float(np.percentile(pos_rows, 65))
+            solid[:, col_h < med_h * 0.46] = 0
+            solid[row_w < med_w * 0.46, :] = 0
+            solid = cv2.morphologyEx(
+                solid, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
+            )
+            nl2, lbls2, stats2, _ = cv2.connectedComponentsWithStats(solid, connectivity=8)
+            if nl2 > 1:
+                best2 = max(range(1, nl2), key=lambda i: stats2[i, cv2.CC_STAT_AREA])
+                solid = (lbls2 == best2).astype(np.uint8) * 255
+
+        # Nới nhẹ biên an toàn để giữ trọn vẹn các ký tự sát mép giấy quăn
+        solid = cv2.dilate(solid, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)), iterations=1)
+
+        if scale < 1.0:
+            full_mask = cv2.resize(solid, (w, h), interpolation=cv2.INTER_LINEAR)
+            full_mask = (full_mask >= 127).astype(np.uint8) * 255
+        else:
+            full_mask = solid
+
+        ys, xs = np.where(full_mask > 0)
+        if len(xs) < 500:
+            return False, cv_img
+
+        # Xóa sạch toàn bộ nền mặt bàn, sách vở, hộp bút bên ngoài tờ giấy thành trắng tinh
+        cleaned_full = cv_img.copy()
+        if len(cleaned_full.shape) == 3:
+            cleaned_full[full_mask == 0] = (255, 255, 255)
+        else:
+            cleaned_full[full_mask == 0] = 255
+
+        pad = max(8, int(min(h, w) * 0.01))
+        x_min = max(0, int(np.min(xs)) - pad)
+        y_min = max(0, int(np.min(ys)) - pad)
+        x_max = min(w, int(np.max(xs)) + pad)
+        y_max = min(h, int(np.max(ys)) + pad)
+
+        cropped = cleaned_full[y_min:y_max, x_min:x_max]
+        if cropped.shape[0] < 200 or cropped.shape[1] < 200:
+            return False, cv_img
+
+        return True, cropped
 
     @classmethod
     def dewarp_pil_photo(cls, pil_img: Image.Image) -> Image.Image:
@@ -536,5 +799,4 @@ class ImagePreprocessor:
         was_dewarped, result_cv = cls.detect_and_dewarp_page(cv_img)
         if was_dewarped:
             result_cv = cls.trim_scanner_borders(result_cv)
-            result_cv = cls.whiten_background(result_cv)
         return cls.cv2_to_pil(result_cv)
